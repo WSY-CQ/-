@@ -139,7 +139,7 @@ pending（待审批）──通过──▶ approved（已通过）◀──恢�
 
 ## 数据存储
 
-SQLite 数据库文件 `data/app.db`（WAL 模式）：
+SQLite 数据库文件 `data/app.db`（WAL 模式），建表脚本为 `SQL/schema.sql`（服务启动时自动执行，均为 `IF NOT EXISTS`，可重复执行）：
 
 ```sql
 -- 用户表
@@ -192,26 +192,34 @@ sessions (id PRIMARY KEY, user_id → users.id, created_at, expires_at, ip, user
 
 ```
 D:\jobweb
-├─ server.js              入口：中间件、页面路由、静态资源、错误处理、启动日志
-├─ src/
+├─ HTML/                  页面
+│  ├─ login.html          登录 / 待审批页（路由 /login）
+│  ├─ index.html          文件管理与管理员审批页（路由 / 与 /admin）
+│  └─ favicon.svg         站点图标（路由 /favicon.svg）
+├─ css/
+│  └─ style.css           全站样式（路由 /css/style.css）
+├─ js/                    全部 JS：后端 + 浏览器端脚本
+│  ├─ server.js           入口：中间件、页面路由、静态资源、错误处理、启动日志
 │  ├─ config.js           .env 读取与配置聚合
-│  ├─ db.js               SQLite 初始化、建表、用户 / 会话 / 文件数据访问
+│  ├─ db.js               SQLite 初始化、执行 SQL/schema.sql 建表、数据访问
 │  ├─ auth.js             Cookie 会话、权限中间件、微信 OAuth、调试登录
 │  ├─ files.js            上传（流式限长 + sha256）、列表、下载、删除
 │  ├─ admin.js            管理员统计、用户列表、审批 / 停用 / 恢复
-│  └─ util.js             HttpError、异步包装、文件名清洗、Content-Disposition 等
-├─ public/
-│  ├─ login.html / index.html
-│  ├─ css/style.css
-│  ├─ js/login.js / app.js
-│  └─ favicon.svg
-├─ scripts/make-admin.js  命令行查看用户 / 设置管理员
+│  ├─ util.js             HttpError、异步包装、文件名清洗、Content-Disposition 等
+│  ├─ make-admin.js       命令行查看用户 / 设置管理员
+│  ├─ login.js            浏览器端：登录页脚本（下发路径 /js/login.js）
+│  └─ app.js              浏览器端：文件管理与审批面板脚本（下发路径 /js/app.js）
+├─ SQL/
+│  └─ schema.sql          建表脚本（users / files / sessions + 索引），启动时自动执行
 ├─ test/e2e.mjs           端到端测试（开发调试模式 + 模拟微信 OAuth）
 ├─ docs/screenshots/      README 截图
+├─ data/                  运行时自动生成：app.db 与 uploads/（已 .gitignore，不进仓库）
 ├─ .env.example
 ├─ package.json
 └─ README.md
 ```
+
+> 静态资源只下发 `/css/style.css`、`/js/app.js`、`/js/login.js`、`/favicon.svg` 四项；`js/` 里同放后端代码，因此**不整目录开放**，而是按白名单路由下发，`js/server.js`、`js/db.js` 等后端文件无法通过 HTTP 访问。
 
 ## 测试
 
@@ -226,7 +234,7 @@ npm test
 
 ## 生产部署建议
 
-1. **进程守护**：Linux 用 systemd 或 `pm2 start server.js --name jobweb`；Windows 可用 `pm2`、`nssm` 注册为服务，或任务计划程序开机启动 `npm start`。
+1. **进程守护**：Linux 用 systemd 或 `pm2 start js/server.js --name jobweb`；Windows 可用 `pm2`、`nssm` 注册为服务，或任务计划程序开机启动 `npm start`。
 2. **Nginx 反向代理示例**（注意 `client_max_body_size` 要大于 `MAX_FILE_SIZE_MB`）：
 
    ```nginx

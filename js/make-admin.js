@@ -7,8 +7,8 @@
  *   npm run make-admin -- <openid>        按 openid 设为管理员并审批通过
  */
 
-const config = require('../src/config');
-const db = require('../src/db');
+const config = require('./config');
+const db = require('./db');
 
 const arg = String(process.argv[2] || '').trim();
 

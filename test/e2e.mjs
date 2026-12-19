@@ -38,7 +38,7 @@ async function test(name, fn) {
 const children = [];
 
 async function startServer(env, port) {
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'js/server.js'], {
     cwd: ROOT,
     env: {
       ...process.env,

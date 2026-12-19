@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const config = require('./config');
 const { nowIso, escapeLike } = require('./util');
@@ -13,43 +14,8 @@ db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA busy_timeout = 5000;');
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS users (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  openid        TEXT    NOT NULL UNIQUE,
-  unionid       TEXT    NOT NULL DEFAULT '',
-  nickname      TEXT    NOT NULL DEFAULT '',
-  avatar        TEXT    NOT NULL DEFAULT '',
-  status        TEXT    NOT NULL DEFAULT 'pending', -- pending | approved | rejected | disabled
-  is_admin      INTEGER NOT NULL DEFAULT 0,
-  created_at    TEXT    NOT NULL,
-  last_login_at TEXT,
-  reviewed_at   TEXT,
-  reviewed_by   INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS files (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  original_name TEXT    NOT NULL,
-  stored_name   TEXT    NOT NULL,
-  mime          TEXT    NOT NULL DEFAULT 'application/octet-stream',
-  size          INTEGER NOT NULL DEFAULT 0,
-  sha256        TEXT    NOT NULL DEFAULT '',
-  created_at    TEXT    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_files_user ON files(user_id, id DESC);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  id          TEXT    PRIMARY KEY, -- sha256(session token)
-  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  created_at  TEXT    NOT NULL,
-  expires_at  TEXT    NOT NULL,
-  ip          TEXT    NOT NULL DEFAULT '',
-  user_agent  TEXT    NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-`);
+// 建表脚本统一放在 SQL/schema.sql，启动时自动执行（幂等）
+db.exec(fs.readFileSync(path.join(config.root, 'SQL', 'schema.sql'), 'utf8'));
 
 const stmt = {
   userByOpenid: db.prepare('SELECT * FROM users WHERE openid = ?'),

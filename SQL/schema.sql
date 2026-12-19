@@ -1,0 +1,45 @@
+-- ============================================================
+-- 文件云盘（jobweb）数据库建表脚本 —— SQLite 3
+-- 由 js/db.js 在服务启动时自动执行（均为 IF NOT EXISTS，可重复执行）。
+-- 运行时数据库文件：data/app.db（首次启动自动创建，已 .gitignore，不提交到仓库）
+-- 表：users 用户 / files 文件元数据 / sessions 登录会话
+-- ============================================================
+
+-- 用户表：status 取值 pending | approved | rejected | disabled
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  openid        TEXT    NOT NULL UNIQUE,
+  unionid       TEXT    NOT NULL DEFAULT '',
+  nickname      TEXT    NOT NULL DEFAULT '',
+  avatar        TEXT    NOT NULL DEFAULT '',
+  status        TEXT    NOT NULL DEFAULT 'pending', -- pending | approved | rejected | disabled
+  is_admin      INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT    NOT NULL,
+  last_login_at TEXT,
+  reviewed_at   TEXT,
+  reviewed_by   INTEGER
+);
+
+-- 文件表：original_name 为展示/下载名，stored_name 为磁盘文件名（data/uploads/<user_id>/ 下）
+CREATE TABLE IF NOT EXISTS files (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  original_name TEXT    NOT NULL,
+  stored_name   TEXT    NOT NULL,
+  mime          TEXT    NOT NULL DEFAULT 'application/octet-stream',
+  size          INTEGER NOT NULL DEFAULT 0,
+  sha256        TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_files_user ON files(user_id, id DESC);
+
+-- 会话表：id 为会话 Token 的 SHA-256 摘要，不保存明文 Token
+CREATE TABLE IF NOT EXISTS sessions (
+  id          TEXT    PRIMARY KEY, -- sha256(session token)
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TEXT    NOT NULL,
+  expires_at  TEXT    NOT NULL,
+  ip          TEXT    NOT NULL DEFAULT '',
+  user_agent  TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);

@@ -2,14 +2,19 @@
 
 const path = require('node:path');
 const express = require('express');
-const config = require('./src/config');
-const db = require('./src/db');
-const auth = require('./src/auth');
-const filesRouter = require('./src/files');
-const adminRouter = require('./src/admin');
-const { HttpError } = require('./src/util');
+const config = require('./config');
+const db = require('./db');
+const auth = require('./auth');
+const filesRouter = require('./files');
+const adminRouter = require('./admin');
+const { HttpError } = require('./util');
 
-const PUBLIC_DIR = path.join(config.root, 'public');
+// 页面、样式、前端脚本分别放在 HTML / css / js 三个目录
+const HTML_DIR = path.join(config.root, 'HTML');
+const CSS_DIR = path.join(config.root, 'css');
+const JS_DIR = path.join(config.root, 'js');
+// js/ 同时存放后端代码，只对外暴露这两个浏览器端脚本
+const PAGE_SCRIPTS = new Set(['app.js', 'login.js']);
 const app = express();
 
 app.disable('x-powered-by');
@@ -49,16 +54,25 @@ app.use((req, res, next) => {
 
 app.get('/healthz', (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 
-// 静态资源（不做目录索引）
+// 静态资源：样式目录整目录开放（不含敏感内容），后端 js 仅按白名单下发页面脚本
+const noCache = (res) => res.setHeader('Cache-Control', 'no-cache');
 app.use(
-  express.static(PUBLIC_DIR, {
+  '/css',
+  express.static(CSS_DIR, {
     index: false,
     etag: true,
-    setHeaders(res) {
-      res.setHeader('Cache-Control', 'no-cache');
-    },
+    setHeaders: noCache,
   })
 );
+app.get('/favicon.svg', (req, res) => {
+  noCache(res);
+  res.sendFile(path.join(HTML_DIR, 'favicon.svg'));
+});
+app.get('/js/:file', (req, res, next) => {
+  if (!PAGE_SCRIPTS.has(req.params.file)) return next();
+  noCache(res);
+  res.sendFile(path.join(JS_DIR, req.params.file));
+});
 
 // 接口与登录路由
 app.use(auth.router);
@@ -72,20 +86,20 @@ app.use('/auth', (req, res) => res.status(404).json({ error: '接口不存在' }
 app.get('/login', (req, res) => {
   if (req.user) return res.redirect('/');
   res.setHeader('Cache-Control', 'no-store');
-  res.sendFile(path.join(PUBLIC_DIR, 'login.html'));
+  res.sendFile(path.join(HTML_DIR, 'login.html'));
 });
 
 app.get('/', (req, res) => {
   if (!req.user) return res.redirect('/login');
   res.setHeader('Cache-Control', 'no-store');
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  res.sendFile(path.join(HTML_DIR, 'index.html'));
 });
 
 app.get('/admin', (req, res) => {
   if (!req.user) return res.redirect('/login');
   if (req.user.status !== 'approved' || req.user.is_admin !== 1) return res.redirect('/');
   res.setHeader('Cache-Control', 'no-store');
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  res.sendFile(path.join(HTML_DIR, 'index.html'));
 });
 
 // 兜底
