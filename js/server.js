@@ -15,7 +15,7 @@ const HTML_DIR = path.join(config.root, 'HTML');
 const CSS_DIR = path.join(config.root, 'css');
 const JS_DIR = path.join(config.root, 'js');
 // js/ 同时存放后端代码，只对外暴露这些浏览器端脚本
-const PAGE_SCRIPTS = new Set(['app.js', 'login.js', 'register.js']);
+const PAGE_SCRIPTS = new Set(['common.js', 'app.js', 'login.js', 'register.js']);
 const app = express();
 
 app.disable('x-powered-by');
@@ -28,7 +28,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; " +
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; " +
       "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
   );
   next();
@@ -53,7 +53,15 @@ app.use((req, res, next) => {
   return next();
 });
 
-app.get('/healthz', (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+app.get('/healthz', (req, res) => {
+  try {
+    db.db.prepare('SELECT 1 AS ok').get();
+    res.json({ ok: true, db: 'ok', time: new Date().toISOString() });
+  } catch (err) {
+    console.error('[healthz] 数据库检查失败：', err.message);
+    res.status(503).json({ ok: false, db: 'error' });
+  }
+});
 
 // 静态资源：样式目录整目录开放（不含敏感内容），后端 js 仅按白名单下发页面脚本
 const noCache = (res) => res.setHeader('Cache-Control', 'no-cache');
@@ -121,14 +129,15 @@ app.use((req, res) => {
 });
 
 // 统一错误处理
-// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
   if (res.headersSent) return res.destroy();
   let status = 500;
   let message = '服务器内部错误';
+  let code;
   if (err instanceof HttpError) {
     status = err.status;
     message = err.message;
+    code = err.code;
   } else if (err && err.type === 'entity.too.large') {
     status = 413;
     message = '请求体过大';
@@ -142,7 +151,7 @@ app.use((err, req, res, next) => {
     console.error('[error]', err);
   }
   if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
-    return res.status(status).json({ error: message });
+    return res.status(status).json(code ? { error: message, code } : { error: message });
   }
   return res.status(status).type('text/plain').send(message);
 });
@@ -151,6 +160,14 @@ app.use((err, req, res, next) => {
 
 if (require.main === module) {
   db.purgeExpiredSessions();
+  const sessionPurgeTimer = setInterval(() => {
+    try {
+      db.purgeExpiredSessions();
+    } catch (err) {
+      console.error('[session] 清理过期会话失败：', err.message);
+    }
+  }, 60 * 60 * 1000).unref();
+
   const server = app.listen(config.port, config.host, () => {
     const lines = [];
     lines.push(`[启动] ${config.siteName} 已启动：${config.baseUrl}`);
@@ -167,6 +184,7 @@ if (require.main === module) {
   });
 
   const shutdown = () => {
+    clearInterval(sessionPurgeTimer);
     server.close(() => {
       try {
         db.db.close();

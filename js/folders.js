@@ -59,7 +59,11 @@ router.delete(
     const { files } = db.deleteFolderWithFiles(req.user.id, id);
     const userDir = path.join(config.uploadDir, String(req.user.id));
     await Promise.all(
-      files.map((f) => fsp.rm(path.join(userDir, f.stored_name), { force: true }).catch(() => {}))
+      files.map((f) =>
+        fsp.rm(path.join(userDir, f.stored_name), { force: true }).catch((err) => {
+          console.error(`[delete] 清理文件夹物理文件失败（${f.stored_name}）：`, err.message);
+        })
+      )
     );
     res.json({ ok: true, deletedFiles: files.length });
   })

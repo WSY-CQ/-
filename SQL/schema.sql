@@ -55,3 +55,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent  TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+-- 管理员一次性邀请码表：只保存邀请码的 SHA-256 摘要，明文仅在生成时输出一次
+-- phone 非空表示仅允许该手机号使用；used_at 非空表示已消费
+CREATE TABLE IF NOT EXISTS admin_invites (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash   TEXT    NOT NULL UNIQUE,
+  phone       TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL,
+  expires_at  TEXT    NOT NULL,
+  used_at     TEXT,
+  used_by     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_admin_invites_phone ON admin_invites(phone);

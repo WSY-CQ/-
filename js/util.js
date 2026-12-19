@@ -27,7 +27,6 @@ function sha256Hex(input) {
 /** 清理文件名：去掉控制字符与路径分隔符，限制长度，保留中文 */
 function sanitizeFileName(input) {
   let name = String(input == null ? '' : input)
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/[\\/]/g, '_')
     .replace(/\s+/g, ' ')
@@ -45,7 +44,6 @@ function sanitizeFileName(input) {
 /** 校验并规范化文件夹名称：去控制字符、合并空白；拒绝空名、纯点号与路径/系统特殊字符 */
 function normalizeFolderName(input) {
   const name = String(input == null ? '' : input)
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -59,7 +57,6 @@ function normalizeFolderName(input) {
 /** 校验并规范化用户姓名：中英文、空格与「·」，1-30 个字符 */
 function normalizeRealName(input) {
   const raw = String(input == null ? '' : input)
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/[•・]/g, '·')
     .replace(/\s+/g, ' ')
@@ -87,7 +84,6 @@ function normalizePassword(input) {
   if (pwd.length < 6) return { error: '密码长度不能少于 6 位' };
   if (pwd.length > 64) return { error: '密码长度不能超过 64 位' };
   if (/\s/.test(pwd)) return { error: '密码不能包含空格' };
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(pwd)) return { error: '密码包含非法字符' };
   return { password: pwd };
 }
@@ -162,6 +158,11 @@ function escapeLike(input) {
   return String(input).replace(/[\\%_]/g, (c) => '\\' + c);
 }
 
+/** 生成一次性管理员邀请码（72 位熵，URL 安全字符） */
+function generateInviteCode() {
+  return crypto.randomBytes(9).toString('base64url');
+}
+
 module.exports = {
   HttpError,
   wrap,
@@ -178,4 +179,5 @@ module.exports = {
   parsePositiveId,
   contentDisposition,
   escapeLike,
+  generateInviteCode,
 };

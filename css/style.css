@@ -385,6 +385,15 @@ code {
   display: block;
 }
 
+.avatar-bg-0 { background: #4f46e5; }
+.avatar-bg-1 { background: #2563eb; }
+.avatar-bg-2 { background: #0891b2; }
+.avatar-bg-3 { background: #059669; }
+.avatar-bg-4 { background: #d97706; }
+.avatar-bg-5 { background: #dc2626; }
+.avatar-bg-6 { background: #db2777; }
+.avatar-bg-7 { background: #7c3aed; }
+
 .avatar-lg {
   width: 76px;
   height: 76px;

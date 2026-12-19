@@ -73,6 +73,8 @@ const config = {
   trustProxy: bool(process.env.TRUST_PROXY, baseUrl.startsWith('https://')),
 
   adminPhones,
+  adminInviteCode: (process.env.ADMIN_INVITE_CODE || '').trim(),
+  adminInviteTtlHours: Math.max(1, Math.floor(Number(process.env.ADMIN_INVITE_TTL_HOURS) || 24)),
 };
 
 module.exports = config;

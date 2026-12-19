@@ -8,13 +8,25 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+
+async function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -168,14 +180,15 @@ function location(res) {
 
 /* ============================== 场景一：手机号密码注册 / 登录 / 审批 ============================== */
 
-const PORT1 = 3901;
+const PORT1 = await getFreePort();
 const DATA1 = path.join(TMP_ROOT, 'data1');
 const srv1 = await startServer(
   {
     DATA_DIR: DATA1,
     MAX_FILE_SIZE_MB: '1',
     SESSION_DAYS: '7',
-    ADMIN_PHONES: '13800000000',
+    ADMIN_PHONES: '13800000000,13800000009',
+    TRUST_PROXY: '1',
   },
   PORT1
 );
@@ -188,16 +201,27 @@ const admin = makeClient(base1);
 const alice = makeClient(base1);
 const bob = makeClient(base1);
 const carol = makeClient(base1);
-const dave = makeClient(base1);
 
 let adminId = 0;
 let aliceId = 0;
 let bobId = 0;
 let carolId = 0;
-let daveId = 0;
 let aliceFileA = null;
 let aliceFileB = null;
 let bobFile = null;
+
+await test('健康检查与 CSP 响应头：数据库探测正常，CSP 不含 unsafe-inline 与外部图片源', async () => {
+  const res = await anon.get('/healthz');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.db, 'ok');
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.ok(csp.includes("style-src 'self'"));
+  assert.ok(csp.includes("img-src 'self' data:"));
+  assert.equal(csp.includes('unsafe-inline'), false);
+  assert.equal(csp.includes('http:'), false);
+});
 
 await test('未登录访问控制：页面跳转 /login，注册页与登录页可访问', async () => {
   const r1 = await anon.get('/');
@@ -278,10 +302,63 @@ await test('注册校验：姓名 / 手机号 / 密码 / 确认密码非法返�
   assert.match((await notFound.json()).error, /手机号或密码错误/);
 });
 
-await test('ADMIN_PHONES 中的手机号注册自动通过审批并成为管理员', async () => {
-  const res = await admin.register('管理员', '13800000000', 'Admin@123456');
-  assert.equal(res.status, 201);
-  const body = await res.json();
+await test('ADMIN_PHONES 中的手机号必须凭一次性邀请码注册才能成为管理员', async () => {
+  const noInvite = await makeClient(base1).register('抢注者', '13800000000', 'Hacker@123456');
+  assert.equal(noInvite.status, 403);
+  assert.equal((await noInvite.json()).code, 'invite_required');
+
+  const badInvite = await makeClient(base1).request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
+    body: JSON.stringify({
+      realName: '抢注者',
+      phone: '13800000000',
+      password: 'Hacker@123456',
+      inviteCode: 'wrong-code-000',
+    }),
+  });
+  assert.equal(badInvite.status, 403);
+  assert.equal((await badInvite.json()).code, 'invite_invalid');
+
+  const gen = spawnSync(process.execPath, ['js/make-invite.js', '13800000000'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      DATA_DIR: DATA1,
+      ADMIN_PHONES: '13800000000,13800000009',
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(gen.status, 0, gen.stderr);
+  const inviteCode = (gen.stdout.match(/邀请码：(\S+)/) || [])[1];
+  assert.ok(inviteCode, 'CLI 应输出一次性邀请码');
+
+  const res = await admin.json('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
+    body: JSON.stringify({
+      realName: '管理员',
+      phone: '13800000000',
+      password: 'Admin@123456',
+      inviteCode,
+    }),
+  });
+  assert.equal(res.res.status, 201);
+  const body = res.data;
+
+  // 邀请码已消费，不能再次用于其他管理员手机号
+  const reuse = await makeClient(base1).request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
+    body: JSON.stringify({
+      realName: '复用者',
+      phone: '13800000009',
+      password: 'Reuse@123456',
+      inviteCode,
+    }),
+  });
+  assert.equal(reuse.status, 403);
+  assert.equal((await reuse.json()).code, 'invite_invalid');
   assert.equal(body.user.realName, '管理员');
   assert.equal(body.user.phone, '13800000000');
   assert.equal(body.user.status, 'approved');
@@ -466,6 +543,10 @@ await test('alice 上传中文文件名与二进制文件', async () => {
   const list = await alice.json('/api/files');
   assert.equal(list.data.count, 2);
   assert.equal(list.data.totalBytes, contentA.length + contentB.length);
+  const paged = await alice.json('/api/files?limit=1&offset=1');
+  assert.equal(paged.res.status, 200);
+  assert.equal(paged.data.files.length, 1);
+  assert.equal((await alice.json('/api/files?limit=501')).res.status, 400);
 
   const dlA = await alice.get(`/api/files/${aliceFileA.id}/download`);
   assert.equal(dlA.status, 200);
@@ -659,7 +740,6 @@ let aliceFolder2Id = 0;
 let bobFolderId = 0;
 let aliceFolderFiles = [];
 const aliceUploadDir = () => path.join(DATA1, 'uploads', String(aliceId));
-const bobUploadDir = () => path.join(DATA1, 'uploads', String(bobId));
 const countDisk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).length : 0);
 const postJson = (client, p, body) =>
   client.request(p, {
@@ -864,7 +944,7 @@ await test('删除文件夹：连同其中文件一并删除、磁盘同步清�
   await rootDl.arrayBuffer();
 });
 
-await test('登录失败限流：连续 8 次失败后即使密码正确也返回 429', async () => {
+await test('登录失败限流：连续 8 次失败后即使密码正确也返回 429，其他手机号不受影响', async () => {
   const c = makeClient(base1);
   for (let i = 0; i < 8; i++) {
     const r = await c.login('13900000099', 'WrongPass' + i);
@@ -873,16 +953,40 @@ await test('登录失败限流：连续 8 次失败后即使密码正确也返�
   const locked = await c.login('13900000099', 'WrongPass9');
   assert.equal(locked.status, 429);
   assert.match((await locked.json()).error, /登录失败次数过多/);
-  // 其他手机号不受影响
   const other = await makeClient(base1).login('13800000001', 'Passw0rd!');
   assert.equal(other.status, 200);
+});
+
+await test('单手机号全局登录限流：更换 IP 爆破同一手机号达到 20 次后同样返回 429', async () => {
+  for (let i = 0; i < 20; i++) {
+    const r = await makeClient(base1).request('/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'jobweb',
+        'X-Forwarded-For': `203.0.113.${i + 1}`,
+      },
+      body: JSON.stringify({ phone: '13911112222', password: 'WrongPass' + i }),
+    });
+    assert.equal(r.status, 401);
+  }
+  const locked = await makeClient(base1).request('/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'jobweb',
+      'X-Forwarded-For': '203.0.113.200',
+    },
+    body: JSON.stringify({ phone: '13911112222', password: 'CorrectPass1' }),
+  });
+  assert.equal(locked.status, 429);
 });
 
 /* ============================== 场景二：旧库自动迁移 ============================== */
 
 console.log('\n场景二：旧版微信账号数据库（无 password_hash）启动时自动迁移');
 
-const PORT3 = 3903;
+const PORT3 = await getFreePort();
 const DATA3 = path.join(TMP_ROOT, 'data3');
 await fsp.mkdir(path.join(DATA3, 'uploads'), { recursive: true });
 {

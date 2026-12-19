@@ -1,9 +1,10 @@
 (function () {
   'use strict';
 
-  var $ = function (id) {
-    return document.getElementById(id);
-  };
+  var $ = Jobweb.$;
+  var esc = Jobweb.esc;
+  var normalizePhone = Jobweb.normalizePhone;
+  var showFieldError = Jobweb.setFieldError;
 
   var alertBox = $('alert');
   var loadingBox = $('loadingBox');
@@ -12,19 +13,12 @@
   var phoneInput = $('phoneInput');
   var passwordInput = $('passwordInput');
   var confirmInput = $('confirmInput');
+  var inviteInput = $('inviteInput');
   var submitBtn = $('registerSubmit');
   var waitDialog = $('waitDialog');
   var submitting = false;
   var leaving = false;
-
-  function esc(str) {
-    return String(str == null ? '' : str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  var pwdRules = { min: 6, max: 64 };
 
   function showAlert(msg) {
     alertBox.textContent = msg;
@@ -33,19 +27,6 @@
 
   function hideAlert() {
     alertBox.classList.add('hidden');
-  }
-
-  function showFieldError(id, msg) {
-    var el = $(id);
-    el.textContent = msg || '';
-    el.classList.toggle('hidden', !msg);
-  }
-
-  function normalizePhone(raw) {
-    var phone = String(raw || '').replace(/[\s-]/g, '');
-    if (phone.indexOf('+86') === 0) phone = phone.slice(3);
-    else if (/^86\d{11}$/.test(phone)) phone = phone.slice(2);
-    return phone;
   }
 
   function validateName() {
@@ -66,12 +47,7 @@
   }
 
   function validatePassword() {
-    var pwd = passwordInput.value;
-    if (!pwd) return { error: '请设置密码' };
-    if (pwd.length < 6) return { error: '密码长度不能少于 6 位' };
-    if (pwd.length > 64) return { error: '密码长度不能超过 64 位' };
-    if (/\s/.test(pwd)) return { error: '密码不能包含空格' };
-    return { value: pwd };
+    return Jobweb.validatePassword(passwordInput.value, pwdRules);
   }
 
   function validateConfirm(pwd) {
@@ -92,7 +68,7 @@
     });
   }
 
-  function openWaitDialog(user, message) {
+  function openWaitDialog(user) {
     var approved = user && user.status === 'approved';
     $('waitTitle').textContent = approved ? '注册成功' : '注册成功，等待审批';
     $('waitText').textContent = approved
@@ -129,6 +105,7 @@
     ['phoneInput', 'phoneError'],
     ['passwordInput', 'passwordError'],
     ['confirmInput', 'confirmError'],
+    ['inviteInput', 'inviteError'],
   ].forEach(function (pair) {
     $(pair[0]).addEventListener('input', function () {
       showFieldError(pair[1], '');
@@ -149,6 +126,11 @@
         $('siteName').textContent = cfg.siteName;
         document.title = '注册账号 · ' + cfg.siteName;
       }
+      pwdRules.min = Number(cfg.passwordMinLength) || 6;
+      pwdRules.max = Number(cfg.passwordMaxLength) || 64;
+      passwordInput.maxLength = pwdRules.max;
+      confirmInput.maxLength = pwdRules.max;
+      passwordInput.placeholder = '请设置 ' + pwdRules.min + '–' + pwdRules.max + ' 位密码，不含空格';
       loadingBox.classList.add('hidden');
       form.classList.remove('hidden');
       setTimeout(function () {
@@ -194,6 +176,7 @@
         phone: phoneResult.value,
         password: pwdResult.value,
         confirmPassword: confirmResult.value,
+        inviteCode: inviteInput.value.trim(),
       }),
     })
       .then(function (res) {
@@ -221,11 +204,14 @@
           } else if (msg.indexOf('密码') >= 0) {
             showFieldError('passwordError', msg);
             passwordInput.focus();
+          } else if (result.data && String(result.data.code || '').indexOf('invite') === 0) {
+            showFieldError('inviteError', msg);
+            inviteInput.focus();
           }
           showAlert(msg);
           return;
         }
-        openWaitDialog(result.data.user || {}, result.data.message || '');
+        openWaitDialog(result.data.user || {});
       })
       .catch(function () {
         submitting = false;

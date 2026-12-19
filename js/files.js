@@ -96,7 +96,14 @@ router.get(
   '/api/files',
   requireApproved,
   wrap(async (req, res) => {
-    const rows = db.listFiles(req.user.id);
+    let limit = null;
+    let offset = 0;
+    if (req.query.limit !== undefined) {
+      limit = parsePositiveId(req.query.limit, '分页大小');
+      if (limit > 500) throw new HttpError(400, '分页大小不能超过 500');
+      if (req.query.offset !== undefined) offset = Math.max(0, Number(req.query.offset) || 0);
+    }
+    const rows = db.listFiles(req.user.id, limit, offset);
     const totalBytes = rows.reduce((sum, r) => sum + Number(r.size), 0);
     res.json({ files: rows.map(toFileJson), count: rows.length, totalBytes });
   })
@@ -168,16 +175,24 @@ router.post(
     }
 
     await fsp.rename(tmpPath, finalPath);
-    const row = db.insertFile(
-      userId,
-      folderId,
-      originalName,
-      storedName,
-      mime,
-      received.size,
-      received.sha256,
-      nowIso()
-    );
+    let row;
+    try {
+      row = db.insertFile(
+        userId,
+        folderId,
+        originalName,
+        storedName,
+        mime,
+        received.size,
+        received.sha256,
+        nowIso()
+      );
+    } catch (err) {
+      await fsp.rm(finalPath, { force: true }).catch((rmErr) => {
+        console.error('[upload] 落库失败后清理孤儿文件失败：', rmErr.message);
+      });
+      throw err;
+    }
     res.status(201).json({ file: toFileJson(row) });
   })
 );
@@ -247,7 +262,9 @@ router.delete(
     db.deleteFileForUser(id, req.user.id);
     await fsp
       .rm(path.join(config.uploadDir, String(req.user.id), row.stored_name), { force: true })
-      .catch(() => {});
+      .catch((err) => {
+        console.error(`[delete] 清理物理文件失败（${row.stored_name}）：`, err.message);
+      });
     res.json({ ok: true });
   })
 );

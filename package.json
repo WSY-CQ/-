@@ -7,8 +7,10 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning js/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch js/server.js",
-    "test": "node --disable-warning=ExperimentalWarning test/e2e.mjs",
+    "lint": "eslint .",
+    "test": "node --test --disable-warning=ExperimentalWarning test/unit.mjs && node --disable-warning=ExperimentalWarning test/e2e.mjs",
     "make-admin": "node --disable-warning=ExperimentalWarning js/make-admin.js",
+    "make-invite": "node --disable-warning=ExperimentalWarning js/make-invite.js",
     "reset-password": "node --disable-warning=ExperimentalWarning js/reset-password.js"
   },
   "engines": {
@@ -16,5 +18,8 @@
   },
   "dependencies": {
     "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0"
   }
 }

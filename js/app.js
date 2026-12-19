@@ -1,9 +1,11 @@
 (function () {
   'use strict';
 
-  var $ = function (id) {
-    return document.getElementById(id);
-  };
+  var $ = Jobweb.$;
+  var esc = Jobweb.esc;
+  var fmtSize = Jobweb.fmtSize;
+  var fmtTime = Jobweb.fmtTime;
+  var api = Jobweb.api;
 
   /* ============================== 状态 ============================== */
   var state = {
@@ -86,58 +88,16 @@
   reg('code', 'js ts jsx tsx json html htm css scss py java c cpp h cs go rs php sh bat sql xml yml yaml');
 
   /* ============================== 工具函数 ============================== */
-  function esc(str) {
-    return String(str == null ? '' : str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  function fmtSize(bytes) {
-    var n = Number(bytes) || 0;
-    if (n < 1024) return n + ' B';
-    var units = ['KB', 'MB', 'GB', 'TB'];
-    var i = -1;
-    do {
-      n /= 1024;
-      i++;
-    } while (n >= 1024 && i < units.length - 1);
-    return n.toFixed(n >= 100 ? 0 : n >= 10 ? 1 : 2) + ' ' + units[i];
-  }
-
-  function pad2(n) {
-    return n < 10 ? '0' + n : String(n);
-  }
-
-  function fmtTime(iso) {
-    if (!iso) return '—';
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return '—';
-    return (
-      d.getFullYear() +
-      '-' +
-      pad2(d.getMonth() + 1) +
-      '-' +
-      pad2(d.getDate()) +
-      ' ' +
-      pad2(d.getHours()) +
-      ':' +
-      pad2(d.getMinutes())
-    );
-  }
-
   function firstChar(name) {
     var s = String(name || '?').trim();
     return s ? Array.from(s)[0].toUpperCase() : '?';
   }
 
-  function colorFor(name) {
+  function colorIndexFor(name) {
     var s = String(name || '');
     var h = 0;
     for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+    return h % AVATAR_COLORS.length;
   }
 
   function fileCategory(name, mime) {
@@ -159,7 +119,8 @@
   function renderAvatar(el, user) {
     var name = displayNameOf(user);
     el.innerHTML = '';
-    el.style.background = colorFor(name);
+    for (var i = 0; i < AVATAR_COLORS.length; i++) el.classList.remove('avatar-bg-' + i);
+    el.classList.add('avatar-bg-' + colorIndexFor(name));
     el.dataset.initial = firstChar(name);
     el.textContent = el.dataset.initial || '?';
   }
@@ -167,49 +128,15 @@
   function avatarHtml(user) {
     var name = displayNameOf(user);
     var initial = esc(firstChar(name));
-    var bg = colorFor(name);
     return (
-      '<span class="avatar" style="background:' +
-      bg +
+      '<span class="avatar avatar-bg-' +
+      colorIndexFor(name) +
       '" data-initial="' +
       initial +
       '">' +
       initial +
       '</span>'
     );
-  }
-
-  /* ------------------------------ 请求 ------------------------------ */
-  function api(path, opts) {
-    opts = opts || {};
-    var headers = { 'X-Requested-With': 'jobweb', Accept: 'application/json' };
-    var init = { method: opts.method || 'GET', headers: headers, credentials: 'same-origin' };
-    if (opts.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(opts.body);
-    }
-    return fetch(path, init).then(function (res) {
-      return res
-        .json()
-        .catch(function () {
-          return null;
-        })
-        .then(function (data) {
-          if (res.status === 401) {
-            window.location.href = '/login';
-            var unauth = new Error('未登录');
-            unauth.status = 401;
-            throw unauth;
-          }
-          if (!res.ok) {
-            var e = new Error((data && data.error) || '请求失败（' + res.status + '）');
-            e.status = res.status;
-            e.code = data && data.code;
-            throw e;
-          }
-          return data;
-        });
-    });
   }
 
   /* ------------------------------ Toast / 对话框 ------------------------------ */
@@ -826,7 +753,7 @@
       var data = null;
       try {
         data = JSON.parse(xhr.responseText);
-      } catch (e) {
+      } catch {
         data = null;
       }
       if (xhr.status === 201 && data && data.file) {
@@ -914,9 +841,9 @@
       '">' +
       uploadMetaHtml(item) +
       '</div>' +
-      '<div class="progress"><div class="progress-bar" style="width:' +
+      '<div class="progress"><div class="progress-bar" data-progress="' +
       (item.progress || 0) +
-      '%"></div></div>' +
+      '"></div></div>' +
       '</div>' +
       (actions ? '<div class="upload-actions">' + actions + '</div>' : '') +
       '</li>'
@@ -933,6 +860,7 @@
     }
     panel.classList.remove('hidden');
     $('uploadList').innerHTML = state.uploads.map(uploadRowHtml).join('');
+    syncProgressBars();
     var active = 0;
     var done = 0;
     var failed = 0;
@@ -946,6 +874,14 @@
     if (done) parts.push(done + ' 个已完成');
     if (failed) parts.push(failed + ' 个失败');
     $('uploadSummary').textContent = parts.join(' · ');
+  }
+
+  function syncProgressBars() {
+    var bars = $('uploadList').querySelectorAll('.progress-bar');
+    for (var i = 0; i < bars.length; i++) {
+      var pct = Math.max(0, Math.min(100, Number(bars[i].dataset.progress) || 0));
+      bars[i].style.width = pct + '%';
+    }
   }
 
   function updateUploadRow(item) {

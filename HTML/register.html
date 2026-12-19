@@ -91,6 +91,18 @@
           </div>
           <p class="field-error hidden" id="confirmError"></p>
 
+          <label class="field-label" for="inviteInput">管理员邀请码（选填）</label>
+          <input
+            class="input"
+            id="inviteInput"
+            name="inviteCode"
+            type="text"
+            maxlength="64"
+            placeholder="仅使用管理员手机号注册时需要填写"
+            autocomplete="off"
+          />
+          <p class="field-error hidden" id="inviteError"></p>
+
           <button class="btn btn-primary btn-block btn-lg register-submit" id="registerSubmit" type="submit">
             提交注册申请
           </button>
@@ -120,6 +132,7 @@
       </div>
     </dialog>
 
+    <script src="/js/common.js"></script>
     <script src="/js/register.js"></script>
   </body>
 </html>

@@ -108,6 +108,17 @@ const stmt = {
   ),
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
 
+  /* ---------- 管理员一次性邀请码 ---------- */
+  inviteByHash: db.prepare('SELECT * FROM admin_invites WHERE code_hash = ?'),
+  insertInvite: db.prepare(
+    'INSERT INTO admin_invites (code_hash, phone, created_at, expires_at) VALUES (?, ?, ?, ?)'
+  ),
+  consumeInvite: db.prepare(
+    `UPDATE admin_invites SET used_at = ?
+     WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? AND (phone = '' OR phone = ?)`
+  ),
+  markInviteUsedBy: db.prepare('UPDATE admin_invites SET used_by = ? WHERE code_hash = ?'),
+
   insertSession: db.prepare(
     'INSERT INTO sessions (id, user_id, created_at, expires_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?)'
   ),
@@ -188,6 +199,46 @@ function createUser({ phone, passwordHash, realName, status, isAdmin, createdAt 
     if (/UNIQUE constraint failed/i.test(String(err && err.message))) return null;
     throw err;
   }
+}
+
+/** 在 IMMEDIATE 事务中执行 fn，自动提交或回滚 */
+function runInTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/** 生成管理员一次性邀请码记录（codeHash 为明文邀请码的 SHA-256） */
+function createAdminInvite(codeHash, phone, expiresAt) {
+  const now = nowIso();
+  stmt.insertInvite.run(codeHash, phone || '', now, expiresAt);
+  return stmt.inviteByHash.get(codeHash);
+}
+
+function hasAdminInvite(codeHash) {
+  return Boolean(stmt.inviteByHash.get(codeHash));
+}
+
+/**
+ * 使用一次性管理员邀请码注册：校验并消费邀请码与创建管理员账号在同一事务中完成。
+ * 邀请码无效、过期、已使用或手机号不匹配时返回 null。
+ */
+function createUserWithAdminInvite({ phone, passwordHash, realName, codeHash, createdAt }) {
+  const now = createdAt || nowIso();
+  return runInTransaction(() => {
+    const consumed = stmt.consumeInvite.run(now, codeHash, now, phone);
+    if (consumed.changes === 0) return null;
+    const info = stmt.insertUser.run(phone, passwordHash, realName, 'approved', 1, now, now);
+    const userId = Number(info.lastInsertRowid);
+    stmt.markInviteUsedBy.run(userId, codeHash);
+    return stmt.userById.get(userId);
+  });
 }
 
 /** 旧版微信账号首次用手机号注册时补充密码与姓名（保留原状态、管理员标记与数据） */
@@ -304,17 +355,12 @@ function insertFolder(userId, name, createdAt) {
  * 供调用方清理磁盘上的物理文件。
  */
 function deleteFolderWithFiles(userId, folderId) {
-  const rows = stmt.filesInFolder.all(userId, folderId);
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return runInTransaction(() => {
+    const rows = stmt.filesInFolder.all(userId, folderId);
     stmt.deleteFilesInFolder.run(userId, folderId);
     const info = stmt.deleteFolderForUser.run(folderId, userId);
-    db.exec('COMMIT');
     return { deleted: info.changes > 0, files: rows };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /* ------------------------------- 文件 ------------------------------- */
@@ -333,8 +379,15 @@ function insertFile(userId, folderId, originalName, storedName, mime, size, sha2
   return stmt.fileDetailForUser.get(Number(info.lastInsertRowid), userId);
 }
 
-function listFiles(userId) {
-  return stmt.filesByUser.all(userId);
+function listFiles(userId, limit, offset) {
+  if (limit == null) return stmt.filesByUser.all(userId);
+  return db
+    .prepare(
+      `SELECT f.id, f.original_name, f.mime, f.size, f.sha256, f.created_at, f.folder_id, d.name AS folder_name
+       FROM files f LEFT JOIN folders d ON d.id = f.folder_id AND d.user_id = f.user_id
+       WHERE f.user_id = ? ORDER BY f.id DESC LIMIT ? OFFSET ?`
+    )
+    .all(userId, limit, offset || 0);
 }
 
 function getFileForUser(id, userId) {
@@ -356,6 +409,9 @@ module.exports = {
   getUserById,
   getUserByPhone,
   createUser,
+  createAdminInvite,
+  hasAdminInvite,
+  createUserWithAdminInvite,
   upgradeLegacyUser,
   touchLogin,
   setUserStatus,

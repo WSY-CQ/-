@@ -1,9 +1,9 @@
 (function () {
   'use strict';
 
-  var $ = function (id) {
-    return document.getElementById(id);
-  };
+  var $ = Jobweb.$;
+  var normalizePhone = Jobweb.normalizePhone;
+  var showFieldError = Jobweb.setFieldError;
 
   var alertBox = $('alert');
   var loadingBox = $('loadingBox');
@@ -21,19 +21,6 @@
 
   function hideAlert() {
     alertBox.classList.add('hidden');
-  }
-
-  function showFieldError(id, msg) {
-    var el = $(id);
-    el.textContent = msg || '';
-    el.classList.toggle('hidden', !msg);
-  }
-
-  function normalizePhone(raw) {
-    var phone = String(raw || '').replace(/[\s-]/g, '');
-    if (phone.indexOf('+86') === 0) phone = phone.slice(3);
-    else if (/^86\d{11}$/.test(phone)) phone = phone.slice(2);
-    return phone;
   }
 
   function validatePhone() {
@@ -58,7 +45,7 @@
       params.delete('error');
       var qs = params.toString();
       window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
-    } catch (e) {
+    } catch {
       /* ignore */
     }
   }

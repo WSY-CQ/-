@@ -21,6 +21,15 @@ const COOKIE_SID = 'sid';
 // 用于账号不存在时执行一次等价耗时的哈希校验，避免通过响应时间探测手机号是否已注册
 const DUMMY_HASH = hashPassword('jobweb-dummy-password');
 
+// 可选：通过环境变量注入一个初始管理员一次性邀请码（库中不存在该摘要时写入）
+if (config.adminInviteCode) {
+  const seedHash = sha256Hex(config.adminInviteCode);
+  if (!db.hasAdminInvite(seedHash)) {
+    const expiresAt = new Date(Date.now() + config.adminInviteTtlHours * 3600 * 1000).toISOString();
+    db.createAdminInvite(seedHash, '', expiresAt);
+  }
+}
+
 /* ----------------------------- Cookie 工具 ----------------------------- */
 
 function parseCookies(header) {
@@ -166,37 +175,52 @@ function requireAdmin(req, res, next) {
 
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_MAX_FAILS = 8;
-const loginFailures = new Map(); // key = ip|phone -> { count, resetAt }
+const PHONE_MAX_FAILS = 20;
+const MAX_FAILURE_KEYS = 10000;
+
+function createFailureLimiter(maxFails) {
+  const records = new Map(); // key -> { count, resetAt }
+  return {
+    isLocked(key, now) {
+      const rec = records.get(key);
+      if (!rec) return false;
+      if (rec.resetAt <= now) {
+        records.delete(key);
+        return false;
+      }
+      return rec.count >= maxFails;
+    },
+    record(key, now) {
+      if (records.size >= MAX_FAILURE_KEYS) {
+        for (const [k, v] of records) {
+          if (v.resetAt <= now) records.delete(k);
+        }
+        if (records.size >= MAX_FAILURE_KEYS) {
+          let excess = records.size - Math.floor(MAX_FAILURE_KEYS / 2);
+          for (const k of records.keys()) {
+            if (excess-- <= 0) break;
+            records.delete(k);
+          }
+        }
+      }
+      const rec = records.get(key);
+      if (!rec || rec.resetAt <= now) {
+        records.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+      } else {
+        rec.count += 1;
+      }
+    },
+    clear(key) {
+      records.delete(key);
+    },
+  };
+}
+
+const ipPhoneLimiter = createFailureLimiter(LOGIN_MAX_FAILS);
+const phoneLimiter = createFailureLimiter(PHONE_MAX_FAILS);
 
 function attemptKey(req, phone) {
   return `${req.ip || req.socket?.remoteAddress || ''}|${phone}`;
-}
-
-function pruneLoginFailures(now) {
-  if (loginFailures.size < 2000) return;
-  for (const [k, v] of loginFailures) {
-    if (v.resetAt <= now) loginFailures.delete(k);
-  }
-}
-
-function isLoginLocked(key, now) {
-  const rec = loginFailures.get(key);
-  if (!rec) return false;
-  if (rec.resetAt <= now) {
-    loginFailures.delete(key);
-    return false;
-  }
-  return rec.count >= LOGIN_MAX_FAILS;
-}
-
-function recordLoginFailure(key, now) {
-  pruneLoginFailures(now);
-  const rec = loginFailures.get(key);
-  if (!rec || rec.resetAt <= now) {
-    loginFailures.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
-  } else {
-    rec.count += 1;
-  }
 }
 
 /* ------------------------------- 路由 ------------------------------- */
@@ -231,6 +255,7 @@ router.post(
       throw new HttpError(400, '两次输入的密码不一致');
     }
 
+    const inviteCode = String(body.inviteCode || '').trim();
     const now = nowIso();
     const passwordHash = hashPassword(passwordResult.password);
     let user = db.getUserByPhone(phoneResult.phone);
@@ -238,14 +263,33 @@ router.post(
       if (user.password_hash) throw new HttpError(409, '该手机号已注册，请直接登录');
       // 旧版微信账号升级：补充密码与姓名，保留原审批状态、管理员标记与文件
       user = db.upgradeLegacyUser(user.id, passwordHash, nameResult.name, now);
+    } else if (config.adminPhones.includes(phoneResult.phone)) {
+      // 管理员手机号注册必须持有有效的一次性邀请码，防止他人抢注成为管理员
+      if (!inviteCode) {
+        throw new HttpError(403, '管理员手机号注册需要填写一次性邀请码', 'invite_required');
+      }
+      try {
+        user = db.createUserWithAdminInvite({
+          phone: phoneResult.phone,
+          passwordHash,
+          realName: nameResult.name,
+          codeHash: sha256Hex(inviteCode),
+          createdAt: now,
+        });
+      } catch (err) {
+        if (/UNIQUE constraint failed/i.test(String(err && err.message))) {
+          throw new HttpError(409, '该手机号已注册，请直接登录');
+        }
+        throw err;
+      }
+      if (!user) throw new HttpError(403, '管理员邀请码无效、已使用或已过期', 'invite_invalid');
     } else {
-      const isAdmin = config.adminPhones.includes(phoneResult.phone);
       user = db.createUser({
         phone: phoneResult.phone,
         passwordHash,
         realName: nameResult.name,
-        status: isAdmin ? 'approved' : 'pending',
-        isAdmin,
+        status: 'pending',
+        isAdmin: false,
         createdAt: now,
       });
       if (!user) throw new HttpError(409, '该手机号已注册，请直接登录');
@@ -276,7 +320,7 @@ router.post(
 
     const now = Date.now();
     const key = attemptKey(req, phoneResult.phone);
-    if (isLoginLocked(key, now)) {
+    if (ipPhoneLimiter.isLocked(key, now) || phoneLimiter.isLocked(phoneResult.phone, now)) {
       throw new HttpError(429, '登录失败次数过多，请 10 分钟后再试');
     }
 
@@ -285,11 +329,13 @@ router.post(
     if (user && user.password_hash) ok = verifyPassword(password, user.password_hash);
     else verifyPassword(password, DUMMY_HASH);
     if (!ok) {
-      recordLoginFailure(key, now);
+      ipPhoneLimiter.record(key, now);
+      phoneLimiter.record(phoneResult.phone, now);
       throw new HttpError(401, '手机号或密码错误');
     }
 
-    loginFailures.delete(key);
+    ipPhoneLimiter.clear(key);
+    phoneLimiter.clear(phoneResult.phone);
     const updated = db.touchLogin(user.id, nowIso());
     createSession(res, updated.id, req);
     res.json({ ok: true, user: publicUser(updated), message: '登录成功' });
