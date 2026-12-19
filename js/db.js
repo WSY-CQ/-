@@ -14,19 +14,70 @@ db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA busy_timeout = 5000;');
 
-// 兼容旧库：早期 users 表没有姓名 / 手机号 / 注册时间列，先补列，再执行建表脚本里的唯一索引
-if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()) {
-  const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
-  if (!userColumns.includes('real_name')) {
-    db.exec("ALTER TABLE users ADD COLUMN real_name TEXT NOT NULL DEFAULT '';");
+/**
+ * 旧库迁移：早期版本 users 表以微信 openid 为账号（没有 password_hash 列）。
+ * 这里把 users 重建为「手机号 + 密码哈希」结构，保留已有手机号用户的资料、状态与
+ * 其关联的文件夹 / 文件（外键暂时关闭，避免 DROP TABLE 触发级联删除）。
+ * 迁移过来的老账号 password_hash 为空，首次用该手机号「注册」时自动补充密码（保留原状态与管理员标记）。
+ */
+function migrateLegacyUsers() {
+  const exists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+    .get();
+  if (!exists) return;
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (cols.includes('password_hash')) return;
+
+  const hasPhone = cols.includes('phone');
+  const hasRealName = cols.includes('real_name');
+  if (!hasPhone || !hasRealName) {
+    // 极早期没有手机号的表结构：没有任何可迁移的账号数据
+    db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.exec('DROP TABLE users;');
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+    return;
   }
-  if (!userColumns.includes('phone')) {
-    db.exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT '';");
-  }
-  if (!userColumns.includes('registered_at')) {
-    db.exec('ALTER TABLE users ADD COLUMN registered_at TEXT;');
+
+  const lastLogin = cols.includes('last_login_at') ? 'last_login_at' : 'NULL';
+  const reviewedAt = cols.includes('reviewed_at') ? 'reviewed_at' : 'NULL';
+  const reviewedBy = cols.includes('reviewed_by') ? 'reviewed_by' : 'NULL';
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE users_migrating (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        phone         TEXT    NOT NULL,
+        password_hash TEXT    NOT NULL,
+        real_name     TEXT    NOT NULL,
+        status        TEXT    NOT NULL DEFAULT 'pending',
+        is_admin      INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT    NOT NULL,
+        last_login_at TEXT,
+        reviewed_at   TEXT,
+        reviewed_by   INTEGER
+      )`);
+    db.exec(`
+      INSERT INTO users_migrating
+        (id, phone, password_hash, real_name, status, is_admin, created_at, last_login_at, reviewed_at, reviewed_by)
+      SELECT id, phone, '', real_name, status, is_admin, created_at, ${lastLogin}, ${reviewedAt}, ${reviewedBy}
+      FROM users
+      WHERE phone IS NOT NULL AND phone <> ''`);
+    db.exec('DROP TABLE users;');
+    db.exec('ALTER TABLE users_migrating RENAME TO users;');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
   }
 }
+migrateLegacyUsers();
 
 // 建表脚本统一放在 SQL/schema.sql，启动时自动执行（幂等）
 db.exec(fs.readFileSync(path.join(config.root, 'SQL', 'schema.sql'), 'utf8'));
@@ -39,24 +90,21 @@ if (!fileColumns.some((c) => c.name === 'folder_id')) {
 db.exec('CREATE INDEX IF NOT EXISTS idx_files_folder ON files(user_id, folder_id);');
 
 const stmt = {
-  userByOpenid: db.prepare('SELECT * FROM users WHERE openid = ?'),
+  userByPhone: db.prepare('SELECT * FROM users WHERE phone = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
-  userByPhone: db.prepare("SELECT * FROM users WHERE phone = ? AND phone <> ''"),
-  completeRegistration: db.prepare(
-    'UPDATE users SET real_name = ?, phone = ?, registered_at = ? WHERE id = ?'
-  ),
   insertUser: db.prepare(
-    `INSERT INTO users (openid, unionid, nickname, avatar, status, is_admin, created_at, last_login_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO users (phone, password_hash, real_name, status, is_admin, created_at, last_login_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   ),
-  updateProfile: db.prepare(
-    `UPDATE users SET unionid = ?, nickname = ?, avatar = ?, last_login_at = ? WHERE id = ?`
-  ),
-  setAdminApproved: db.prepare(
-    `UPDATE users SET is_admin = 1, status = 'approved', reviewed_at = ?, reviewed_by = NULL WHERE id = ?`
+  updateLoginSuccess: db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?'),
+  setCredentials: db.prepare(
+    'UPDATE users SET password_hash = ?, real_name = ?, last_login_at = ? WHERE id = ?'
   ),
   setUserStatus: db.prepare(
     `UPDATE users SET status = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?`
+  ),
+  setUserAdminStmt: db.prepare(
+    `UPDATE users SET is_admin = 1, status = 'approved', reviewed_at = ?, reviewed_by = NULL WHERE id = ?`
   ),
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
 
@@ -104,12 +152,9 @@ const stmt = {
   moveFileForUser: db.prepare('UPDATE files SET folder_id = ? WHERE id = ? AND user_id = ?'),
   deleteFileForUser: db.prepare('DELETE FROM files WHERE id = ? AND user_id = ?'),
 
-  countByStatus: db.prepare(
-    `SELECT COUNT(*) AS c FROM users
-     WHERE status = ? AND real_name <> '' AND phone <> ''`
-  ),
+  countByStatus: db.prepare('SELECT COUNT(*) AS c FROM users WHERE status = ?'),
   totals: db.prepare(
-    `SELECT (SELECT COUNT(*) FROM users WHERE real_name <> '' AND phone <> '') AS users,
+    `SELECT (SELECT COUNT(*) FROM users) AS users,
             (SELECT COUNT(*) FROM files) AS files,
             (SELECT COALESCE(SUM(size), 0) FROM files) AS bytes`
   ),
@@ -117,63 +162,44 @@ const stmt = {
 
 /* ------------------------------- 用户 ------------------------------- */
 
-/**
- * 登录（或注册）用户。环境变量 ADMIN_OPENIDS 中的 openid 自动成为管理员并直接通过审批；
- * 其余新用户为 pending，等待管理员审批。
- */
-function loginOrRegister(profile) {
-  const now = nowIso();
-  const envAdmin = config.adminOpenids.includes(profile.openid);
-  let user = stmt.userByOpenid.get(profile.openid);
-  if (!user) {
-    stmt.insertUser.run(
-      profile.openid,
-      profile.unionid || '',
-      profile.nickname || '微信用户',
-      profile.avatar || '',
-      envAdmin ? 'approved' : 'pending',
-      envAdmin ? 1 : 0,
-      now,
-      now
-    );
-    user = stmt.userByOpenid.get(profile.openid);
-  } else {
-    stmt.updateProfile.run(
-      profile.unionid || user.unionid || '',
-      profile.nickname || user.nickname || '微信用户',
-      profile.avatar || user.avatar || '',
-      now,
-      user.id
-    );
-    if (envAdmin && (user.is_admin !== 1 || user.status !== 'approved')) {
-      stmt.setAdminApproved.run(now, user.id);
-    }
-    user = stmt.userById.get(user.id);
-  }
-  return user;
-}
-
 function getUserById(id) {
   return stmt.userById.get(id);
-}
-
-function getUserByOpenid(openid) {
-  return stmt.userByOpenid.get(openid);
 }
 
 function getUserByPhone(phone) {
   return stmt.userByPhone.get(phone);
 }
 
-/** 提交注册信息（姓名 + 手机号）；手机号已被其他账号绑定时返回 null */
-function completeRegistration(id, realName, phone, registeredAt) {
+/** 注册新用户；手机号已存在时返回 null（由调用方提示 409） */
+function createUser({ phone, passwordHash, realName, status, isAdmin, createdAt }) {
+  const now = createdAt || nowIso();
   try {
-    stmt.completeRegistration.run(realName, phone, registeredAt, id);
-    return stmt.userById.get(id);
+    const info = stmt.insertUser.run(
+      phone,
+      passwordHash,
+      realName,
+      status || 'pending',
+      isAdmin ? 1 : 0,
+      now,
+      now
+    );
+    return stmt.userById.get(Number(info.lastInsertRowid));
   } catch (err) {
     if (/UNIQUE constraint failed/i.test(String(err && err.message))) return null;
     throw err;
   }
+}
+
+/** 旧版微信账号首次用手机号注册时补充密码与姓名（保留原状态、管理员标记与数据） */
+function upgradeLegacyUser(id, passwordHash, realName, at) {
+  stmt.setCredentials.run(passwordHash, realName, at || nowIso(), id);
+  return stmt.userById.get(id);
+}
+
+/** 登录成功后更新最近登录时间 */
+function touchLogin(id, at) {
+  stmt.updateLoginSuccess.run(at || nowIso(), id);
+  return stmt.userById.get(id);
 }
 
 function setUserStatus(id, status, reviewerId) {
@@ -182,7 +208,7 @@ function setUserStatus(id, status, reviewerId) {
 
 /** 命令行工具使用：直接把某个用户提升为管理员并审批通过 */
 function setUserAdmin(id) {
-  db.prepare("UPDATE users SET is_admin = 1, status = 'approved' WHERE id = ?").run(id);
+  stmt.setUserAdminStmt.run(nowIso(), id);
 }
 
 function countUsersByStatus(status) {
@@ -203,9 +229,9 @@ function overview() {
   };
 }
 
-/** 管理员用户列表：带状态/关键字筛选，附带每人文件数量与占用（不暴露文件内容） */
+/** 管理员用户列表：带状态/关键字筛选，附带每人文件数量与占用（不暴露密码与文件内容） */
 function adminListUsers(status, q) {
-  const where = ["u.real_name <> ''", "u.phone <> ''"];
+  const where = [];
   const params = [];
   if (['pending', 'approved', 'rejected', 'disabled'].includes(status)) {
     where.push('u.status = ?');
@@ -213,19 +239,16 @@ function adminListUsers(status, q) {
   }
   if (q) {
     const like = `%${escapeLike(q)}%`;
-    where.push(
-      "(u.nickname LIKE ? ESCAPE '\\' OR u.openid LIKE ? ESCAPE '\\' " +
-        "OR u.real_name LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')"
-    );
-    params.push(like, like, like, like);
+    where.push("(u.real_name LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')");
+    params.push(like, like);
   }
   const sql = `
-    SELECT u.id, u.openid, u.unionid, u.nickname, u.avatar, u.status, u.is_admin,
-           u.real_name, u.phone, u.created_at, u.registered_at, u.last_login_at, u.reviewed_at,
+    SELECT u.id, u.phone, u.real_name, u.status, u.is_admin,
+           u.created_at, u.last_login_at, u.reviewed_at,
            (SELECT COUNT(*) FROM files f WHERE f.user_id = u.id) AS file_count,
            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.user_id = u.id) AS file_bytes
     FROM users u
-    WHERE ${where.join(' AND ')}
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 WHEN 'disabled' THEN 2 ELSE 3 END,
              u.last_login_at DESC, u.id DESC
     LIMIT 500`;
@@ -330,11 +353,11 @@ function deleteFileForUser(id, userId) {
 
 module.exports = {
   db,
-  loginOrRegister,
   getUserById,
-  getUserByOpenid,
   getUserByPhone,
-  completeRegistration,
+  createUser,
+  upgradeLegacyUser,
+  touchLogin,
   setUserStatus,
   setUserAdmin,
   countUsersByStatus,

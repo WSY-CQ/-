@@ -1808,6 +1808,55 @@ select.dialog-input {
   margin-top: 16px;
   text-align: center;
   font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.auth-link {
+  color: var(--primary);
+  font-weight: 600;
+  margin-left: 4px;
+  text-decoration: none;
+}
+
+.auth-link:hover {
+  text-decoration: underline;
+}
+
+.pwd-field {
+  position: relative;
+}
+
+.pwd-input {
+  padding-right: 58px;
+}
+
+.pwd-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pwd-toggle:hover {
+  background: var(--primary-soft);
+}
+
+.pwd-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--primary-ring);
+}
+
+.auth-form .register-submit {
+  margin-top: 22px;
 }
 
 .wait-body {

@@ -24,79 +24,50 @@
         </div>
 
         <div id="alert" class="alert hidden" role="alert"></div>
-        <div id="loadingBox" class="login-loading">正在加载登录方式…</div>
+        <div id="loadingBox" class="login-loading">正在加载登录页…</div>
 
-        <div id="wechatBox" class="hidden">
-          <div class="login-tabs" id="loginTabs" role="tablist" aria-label="微信登录方式">
-            <button class="login-tab active" id="tabQr" type="button" role="tab" aria-selected="true" data-mode="qr">
-              扫码登录
-            </button>
-            <button class="login-tab" id="tabMp" type="button" role="tab" aria-selected="false" data-mode="mp">
-              快捷登录
-            </button>
+        <form id="loginForm" class="auth-form hidden" autocomplete="on" novalidate>
+          <div class="register-intro">
+            <h2>账号登录</h2>
+            <p>账号为注册时填写的手机号，请输入手机号和密码登录。</p>
           </div>
 
-          <div class="login-panel" id="panelQr" data-panel="qr">
-            <div class="login-illustration qr-illustration" aria-hidden="true">
-              <span class="qr-frame">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M9.2 4C5.2 4 2 6.7 2 10c0 1.9 1 3.5 2.7 4.7l-.7 2.3 2.6-1.4c.8.2 1.7.4 2.6.4h.5c-.2-.6-.3-1.3-.3-2 0-3.2 3-5.8 6.8-5.8h.5C15.9 5.9 12.8 4 9.2 4zm-2.5 3.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm5 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z" />
-                  <path d="M22 14.1c0-2.7-2.7-4.9-5.9-4.9s-5.9 2.2-5.9 4.9 2.7 4.9 5.9 4.9c.7 0 1.4-.1 2.1-.3l2.1 1.2-.6-1.9c1.4-1 2.3-2.4 2.3-3.9zm-7.8-1.4a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5zm3.9 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5z" />
-                </svg>
-              </span>
-              <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
-            </div>
-            <p class="login-lead">打开微信「扫一扫」，扫描微信官方登录页上的二维码</p>
-            <a class="btn btn-wechat btn-block" id="qrLoginBtn" href="/auth/wechat?mode=qr">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M9.2 4C5.2 4 2 6.7 2 10c0 1.9 1 3.5 2.7 4.7l-.7 2.3 2.6-1.4c.8.2 1.7.4 2.6.4h.5c-.2-.6-.3-1.3-.3-2 0-3.2 3-5.8 6.8-5.8h.5C15.9 5.9 12.8 4 9.2 4zm-2.5 3.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm5 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z" />
-                <path d="M22 14.1c0-2.7-2.7-4.9-5.9-4.9s-5.9 2.2-5.9 4.9 2.7 4.9 5.9 4.9c.7 0 1.4-.1 2.1-.3l2.1 1.2-.6-1.9c1.4-1 2.3-2.4 2.3-3.9zm-7.8-1.4a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5zm3.9 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5z" />
-              </svg>
-              微信扫码登录
-            </a>
-            <p class="hint">点击按钮将跳转到微信官方扫码页；首次登录需先绑定姓名和手机号，并由管理员审批。</p>
-          </div>
+          <label class="field-label" for="phoneInput">手机号</label>
+          <input
+            class="input"
+            id="phoneInput"
+            name="phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="14"
+            placeholder="请输入 11 位手机号"
+            autocomplete="username"
+            required
+          />
+          <p class="field-error hidden" id="phoneError"></p>
 
-          <div class="login-panel hidden" id="panelMp" data-panel="mp">
-            <div class="login-illustration mp-illustration" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M9.2 4C5.2 4 2 6.7 2 10c0 1.9 1 3.5 2.7 4.7l-.7 2.3 2.6-1.4c.8.2 1.7.4 2.6.4h.5c-.2-.6-.3-1.3-.3-2 0-3.2 3-5.8 6.8-5.8h.5C15.9 5.9 12.8 4 9.2 4zm-2.5 3.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm5 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z" />
-                <path d="M22 14.1c0-2.7-2.7-4.9-5.9-4.9s-5.9 2.2-5.9 4.9 2.7 4.9 5.9 4.9c.7 0 1.4-.1 2.1-.3l2.1 1.2-.6-1.9c1.4-1 2.3-2.4 2.3-3.9zm-7.8-1.4a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5zm3.9 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5z" />
-              </svg>
-            </div>
-            <p class="login-lead">在微信内打开本页面，一键授权登录，无需扫码</p>
-            <a class="btn btn-wechat btn-block" id="mpLoginBtn" href="/auth/wechat?mode=mp">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M9.2 4C5.2 4 2 6.7 2 10c0 1.9 1 3.5 2.7 4.7l-.7 2.3 2.6-1.4c.8.2 1.7.4 2.6.4h.5c-.2-.6-.3-1.3-.3-2 0-3.2 3-5.8 6.8-5.8h.5C15.9 5.9 12.8 4 9.2 4zm-2.5 3.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm5 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z" />
-                <path d="M22 14.1c0-2.7-2.7-4.9-5.9-4.9s-5.9 2.2-5.9 4.9 2.7 4.9 5.9 4.9c.7 0 1.4-.1 2.1-.3l2.1 1.2-.6-1.9c1.4-1 2.3-2.4 2.3-3.9zm-7.8-1.4a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5zm3.9 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5z" />
-              </svg>
-              微信快捷登录
-            </a>
-            <p class="hint">快捷登录适用于在微信内打开的链接；电脑端请切换到「扫码登录」。</p>
-          </div>
-
-          <p class="hint login-env-hint hidden" id="wechatEnvHint"></p>
-        </div>
-
-        <!-- 开发调试登录：仅 DEV_LOGIN 开启且地址带 ?dev=1 时显示 -->
-        <div id="devBox" class="hidden">
-          <div class="divider"><span>开发调试登录</span></div>
-          <form id="devForm" class="dev-form" autocomplete="off">
-            <label class="sr-only" for="devUser">测试账号</label>
+          <label class="field-label" for="passwordInput">密码</label>
+          <div class="pwd-field">
             <input
-              id="devUser"
-              name="username"
-              class="input"
-              placeholder="输入测试账号，如 admin 或 zhangsan"
-              maxlength="20"
+              class="input pwd-input"
+              id="passwordInput"
+              name="password"
+              type="password"
+              maxlength="64"
+              placeholder="请输入密码"
+              autocomplete="current-password"
               required
             />
-            <button id="devSubmit" class="btn btn-primary btn-block" type="submit">进入系统</button>
-          </form>
-          <p class="hint">
-            当前为开发调试模式。<code>admin</code> 为默认管理员，其余新账号登录后需先绑定姓名和手机号并等待审批。
-          </p>
-        </div>
+            <button class="pwd-toggle" id="pwdToggle" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
+          </div>
+          <p class="field-error hidden" id="passwordError"></p>
+
+          <button class="btn btn-primary btn-block btn-lg register-submit" id="loginSubmit" type="submit">登 录</button>
+          <p class="hint register-note">初始状态为待审批的账号需管理员审批通过后才能使用；每个账号只能查看自己上传的文件。</p>
+          <div class="register-foot">
+            <span>还没有账号？</span><a class="auth-link" href="/register">立即注册</a>
+          </div>
+        </form>
       </section>
       <p class="login-foot">仅限授权人员使用 · 每个账号只能查看自己上传的文件</p>
     </main>

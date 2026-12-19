@@ -42,42 +42,15 @@ loadDotEnv(path.join(ROOT, '.env'));
 const port = Number(process.env.PORT) || 3000;
 const baseUrl = (process.env.BASE_URL || `http://localhost:${port}`).replace(/\/+$/, '');
 
-// ---------- 微信登录：扫码（网站应用）与快捷登录（公众号网页授权）可同时配置 ----------
-const wechatAppId = (process.env.WECHAT_APPID || '').trim();
-const wechatSecret = (process.env.WECHAT_SECRET || '').trim();
-const wechatMode = (process.env.WECHAT_MODE || 'qr').trim().toLowerCase() === 'mp' ? 'mp' : 'qr';
-
-let qrAppId = wechatMode === 'qr' ? wechatAppId : '';
-let qrSecret = wechatMode === 'qr' ? wechatSecret : '';
-let mpAppId = wechatMode === 'mp' ? wechatAppId : '';
-let mpSecret = wechatMode === 'mp' ? wechatSecret : '';
-
-// 单独指定公众号 / 网站应用的凭据（覆盖上面的默认分配）
-const envMpAppId = (process.env.WECHAT_MP_APPID || '').trim();
-const envMpSecret = (process.env.WECHAT_MP_SECRET || '').trim();
-if (envMpAppId && envMpSecret) {
-  mpAppId = envMpAppId;
-  mpSecret = envMpSecret;
-}
-const envQrAppId = (process.env.WECHAT_QR_APPID || '').trim();
-const envQrSecret = (process.env.WECHAT_QR_SECRET || '').trim();
-if (envQrAppId && envQrSecret) {
-  qrAppId = envQrAppId;
-  qrSecret = envQrSecret;
-}
-
-const qrEnabled = Boolean(qrAppId && qrSecret);
-const mpEnabled = Boolean(mpAppId && mpSecret);
-const wechatEnabled = qrEnabled || mpEnabled;
-const devLogin = bool(process.env.DEV_LOGIN, !wechatEnabled);
-
-let adminOpenids = (process.env.ADMIN_OPENIDS || '')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
-// 开发调试模式下未配置 ADMIN_OPENIDS 时，默认账号 admin 作为管理员
-const devDefaultAdmin = devLogin && adminOpenids.length === 0;
-if (devDefaultAdmin) adminOpenids = ['dev:admin'];
+// 管理员手机号：用这些手机号注册的账号自动通过审批并拥有管理员权限
+const adminPhones = [
+  ...new Set(
+    (process.env.ADMIN_PHONES || '')
+      .split(',')
+      .map((s) => s.replace(/[\s-]/g, '').replace(/^\+?86(?=1\d{10}$)/, ''))
+      .filter((s) => /^1[3-9]\d{9}$/.test(s))
+  ),
+];
 
 const dataDir = path.resolve(ROOT, process.env.DATA_DIR || 'data');
 const maxFileSizeMB = Math.max(1, Math.floor(Number(process.env.MAX_FILE_SIZE_MB) || 200));
@@ -99,22 +72,7 @@ const config = {
   cookieSecure: bool(process.env.COOKIE_SECURE, baseUrl.startsWith('https://')),
   trustProxy: bool(process.env.TRUST_PROXY, baseUrl.startsWith('https://')),
 
-  wechatEnabled,
-  qrEnabled,
-  mpEnabled,
-  wechatAppId,
-  wechatSecret,
-  wechatMode,
-  wechatQr: { appId: qrAppId, secret: qrSecret },
-  wechatMp: { appId: mpAppId, secret: mpSecret },
-  wechatRedirectUri:
-    (process.env.WECHAT_REDIRECT_URI || '').trim() || `${baseUrl}/auth/wechat/callback`,
-  wechatOpenBase: (process.env.WECHAT_OPEN_BASE || 'https://open.weixin.qq.com').replace(/\/+$/, ''),
-  wechatApiBase: (process.env.WECHAT_API_BASE || 'https://api.weixin.qq.com').replace(/\/+$/, ''),
-
-  devLogin,
-  devDefaultAdmin,
-  adminOpenids,
+  adminPhones,
 };
 
 module.exports = config;

@@ -10,9 +10,10 @@
   var form = $('registerForm');
   var realNameInput = $('realNameInput');
   var phoneInput = $('phoneInput');
+  var passwordInput = $('passwordInput');
+  var confirmInput = $('confirmInput');
   var submitBtn = $('registerSubmit');
   var waitDialog = $('waitDialog');
-  var AVATAR_COLORS = ['#4f46e5', '#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#7c3aed'];
   var submitting = false;
   var leaving = false;
 
@@ -23,36 +24,6 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
-  }
-
-  function colorFor(name) {
-    var s = String(name || '');
-    var h = 0;
-    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-    return AVATAR_COLORS[h % AVATAR_COLORS.length];
-  }
-
-  function firstChar(name) {
-    var s = String(name || '?').trim();
-    return s ? Array.from(s)[0].toUpperCase() : '?';
-  }
-
-  function renderAvatar(el, user) {
-    el.innerHTML = '';
-    el.style.background = colorFor(user.nickname);
-    var initial = firstChar(user.nickname);
-    el.textContent = initial;
-    if (user.avatar) {
-      var img = document.createElement('img');
-      img.alt = '';
-      img.referrerPolicy = 'no-referrer';
-      img.src = user.avatar;
-      img.addEventListener('error', function () {
-        img.remove();
-        el.textContent = initial;
-      });
-      el.appendChild(img);
-    }
   }
 
   function showAlert(msg) {
@@ -94,12 +65,39 @@
     return { value: phone };
   }
 
-  function openWaitDialog(user) {
+  function validatePassword() {
+    var pwd = passwordInput.value;
+    if (!pwd) return { error: '请设置密码' };
+    if (pwd.length < 6) return { error: '密码长度不能少于 6 位' };
+    if (pwd.length > 64) return { error: '密码长度不能超过 64 位' };
+    if (/\s/.test(pwd)) return { error: '密码不能包含空格' };
+    return { value: pwd };
+  }
+
+  function validateConfirm(pwd) {
+    var confirm = confirmInput.value;
+    if (!confirm) return { error: '请再次输入密码' };
+    if (confirm !== pwd) return { error: '两次输入的密码不一致' };
+    return { value: confirm };
+  }
+
+  function bindToggle(btnId, input) {
+    $(btnId).addEventListener('click', function () {
+      var show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      $(btnId).textContent = show ? '隐藏' : '显示';
+      $(btnId).setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+      $(btnId).setAttribute('aria-pressed', show ? 'true' : 'false');
+      input.focus();
+    });
+  }
+
+  function openWaitDialog(user, message) {
     var approved = user && user.status === 'approved';
-    $('waitTitle').textContent = approved ? '绑定成功' : '申请已提交，等待审批';
+    $('waitTitle').textContent = approved ? '注册成功' : '注册成功，等待审批';
     $('waitText').textContent = approved
-      ? '你的注册信息已提交，并且账号已通过审批，现在可以正常使用文件云盘。'
-      : '你的注册信息已提交，管理员审批通过后即可正常使用文件云盘。审批期间你可以随时关闭页面，稍后使用微信登录查看进度。';
+      ? '你的账号已注册成功并已通过审批，现在可以登录使用文件云盘。'
+      : '你的注册申请已提交，管理员审批通过后即可登录使用文件云盘。审批期间你可以关闭页面，稍后再从登录页登录查看状态。';
     var name = user && user.realName ? user.realName : '';
     var phone = user && user.phone ? user.phone : '';
     var masked = phone.length === 11 ? phone.slice(0, 3) + '****' + phone.slice(7) : phone;
@@ -126,14 +124,42 @@
     leaveToHome();
   });
 
-  realNameInput.addEventListener('input', function () {
-    showFieldError('realNameError', '');
-    hideAlert();
+  [
+    ['realNameInput', 'realNameError'],
+    ['phoneInput', 'phoneError'],
+    ['passwordInput', 'passwordError'],
+    ['confirmInput', 'confirmError'],
+  ].forEach(function (pair) {
+    $(pair[0]).addEventListener('input', function () {
+      showFieldError(pair[1], '');
+      hideAlert();
+    });
   });
-  phoneInput.addEventListener('input', function () {
-    showFieldError('phoneError', '');
-    hideAlert();
-  });
+
+  bindToggle('pwdToggle', passwordInput);
+  bindToggle('confirmToggle', confirmInput);
+
+  fetch('/api/auth/config', { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+    .then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    })
+    .then(function (cfg) {
+      if (cfg.siteName) {
+        $('siteName').textContent = cfg.siteName;
+        document.title = '注册账号 · ' + cfg.siteName;
+      }
+      loadingBox.classList.add('hidden');
+      form.classList.remove('hidden');
+      setTimeout(function () {
+        realNameInput.focus();
+      }, 30);
+    })
+    .catch(function () {
+      loadingBox.classList.add('hidden');
+      form.classList.remove('hidden');
+      showAlert('加载站点配置失败，仍可尝试提交注册；若失败请刷新页面重试。');
+    });
 
   form.addEventListener('submit', function (evt) {
     evt.preventDefault();
@@ -141,20 +167,21 @@
     hideAlert();
     var nameResult = validateName();
     var phoneResult = validatePhone();
+    var pwdResult = validatePassword();
+    var confirmResult = pwdResult.error ? { error: '' } : validateConfirm(pwdResult.value);
     showFieldError('realNameError', nameResult.error || '');
     showFieldError('phoneError', phoneResult.error || '');
-    if (nameResult.error) {
-      realNameInput.focus();
-      return;
-    }
-    if (phoneResult.error) {
-      phoneInput.focus();
-      return;
-    }
+    showFieldError('passwordError', pwdResult.error || '');
+    showFieldError('confirmError', confirmResult.error || '');
+    if (nameResult.error) return realNameInput.focus();
+    if (phoneResult.error) return phoneInput.focus();
+    if (pwdResult.error) return passwordInput.focus();
+    if (confirmResult.error) return confirmInput.focus();
+
     submitting = true;
     submitBtn.disabled = true;
     submitBtn.textContent = '正在提交…';
-    fetch('/api/register', {
+    fetch('/api/auth/register', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -162,7 +189,12 @@
         Accept: 'application/json',
       },
       credentials: 'same-origin',
-      body: JSON.stringify({ realName: nameResult.value, phone: phoneResult.value }),
+      body: JSON.stringify({
+        realName: nameResult.value,
+        phone: phoneResult.value,
+        password: pwdResult.value,
+        confirmPassword: confirmResult.value,
+      }),
     })
       .then(function (res) {
         return res
@@ -178,19 +210,22 @@
         submitting = false;
         submitBtn.disabled = false;
         submitBtn.textContent = '提交注册申请';
-        if (result.status === 401) {
-          window.location.href = '/login';
-          return;
-        }
         if (!result.ok) {
           var msg = (result.data && result.data.error) || '提交失败，请稍后重试';
           if (result.status === 409 && msg.indexOf('手机号') >= 0) {
             showFieldError('phoneError', msg);
+            phoneInput.focus();
+          } else if (msg.indexOf('姓名') >= 0) {
+            showFieldError('realNameError', msg);
+            realNameInput.focus();
+          } else if (msg.indexOf('密码') >= 0) {
+            showFieldError('passwordError', msg);
+            passwordInput.focus();
           }
           showAlert(msg);
           return;
         }
-        openWaitDialog(result.data.user || {});
+        openWaitDialog(result.data.user || {}, result.data.message || '');
       })
       .catch(function () {
         submitting = false;
@@ -199,45 +234,4 @@
         showAlert('网络异常，请检查网络后重试');
       });
   });
-
-  $('registerLogout').addEventListener('click', function () {
-    fetch('/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'jobweb' } })
-      .catch(function () {})
-      .then(function () {
-        window.location.href = '/login';
-      });
-  });
-
-  fetch('/api/me', { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
-    .then(function (res) {
-      if (res.status === 401) {
-        window.location.href = '/login';
-        return null;
-      }
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.json();
-    })
-    .then(function (data) {
-      if (!data) return;
-      var user = data.user;
-      if (user.registered) {
-        window.location.href = '/';
-        return;
-      }
-      if (data.config && data.config.siteName) {
-        $('siteName').textContent = data.config.siteName;
-        document.title = '绑定账号 · ' + data.config.siteName;
-      }
-      renderAvatar($('wxAvatar'), user);
-      $('wxName').textContent = user.nickname || '微信用户';
-      loadingBox.classList.add('hidden');
-      form.classList.remove('hidden');
-      setTimeout(function () {
-        realNameInput.focus();
-      }, 30);
-    })
-    .catch(function () {
-      loadingBox.classList.add('hidden');
-      showAlert('加载账号信息失败，请刷新重试');
-    });
 })();

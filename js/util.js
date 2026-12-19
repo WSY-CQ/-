@@ -81,6 +81,53 @@ function normalizePhone(input) {
   return { phone };
 }
 
+/** 校验密码：6–64 位，不允许空白与控制字符 */
+function normalizePassword(input) {
+  const pwd = String(input == null ? '' : input);
+  if (pwd.length < 6) return { error: '密码长度不能少于 6 位' };
+  if (pwd.length > 64) return { error: '密码长度不能超过 64 位' };
+  if (/\s/.test(pwd)) return { error: '密码不能包含空格' };
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(pwd)) return { error: '密码包含非法字符' };
+  return { password: pwd };
+}
+
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+
+/** 生成密码哈希：scrypt$N$r$p$saltHex$hashHex（随机 16 字节盐） */
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(password), salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+  });
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+
+/** 校验密码与数据库中的哈希是否匹配（常量时间比较） */
+function verifyPassword(password, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const N = Number(parts[1]);
+  const r = Number(parts[2]);
+  const p = Number(parts[3]);
+  const salt = Buffer.from(parts[4], 'hex');
+  const expected = Buffer.from(parts[5], 'hex');
+  if (!Number.isInteger(N) || !Number.isInteger(r) || !Number.isInteger(p)) return false;
+  if (!salt.length || expected.length !== SCRYPT_KEYLEN) return false;
+  let actual;
+  try {
+    actual = crypto.scryptSync(String(password), salt, expected.length, { N, r, p });
+  } catch (_) {
+    return false;
+  }
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
 /** 解析正整数 ID，非法时抛出 400 */
 function parsePositiveId(raw, label) {
   const id = Number(raw);
@@ -125,6 +172,9 @@ module.exports = {
   normalizeFolderName,
   normalizeRealName,
   normalizePhone,
+  normalizePassword,
+  hashPassword,
+  verifyPassword,
   parsePositiveId,
   contentDisposition,
   escapeLike,

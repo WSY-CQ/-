@@ -86,29 +86,26 @@ app.use('/auth', (req, res) => res.status(404).json({ error: '接口不存在' }
 
 // 页面路由
 app.get('/login', (req, res) => {
-  if (req.user) return res.redirect(req.user.real_name && req.user.phone ? '/' : '/register');
+  if (req.user) return res.redirect('/');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'login.html'));
 });
 
-// 注册绑定页：仅已通过微信登录但尚未填写姓名 / 手机号的用户可访问
+// 注册页（未登录可访问；已登录用户直接回首页）
 app.get('/register', (req, res) => {
-  if (!req.user) return res.redirect('/login');
-  if (req.user.real_name && req.user.phone) return res.redirect('/');
+  if (req.user) return res.redirect('/');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'register.html'));
 });
 
 app.get('/', (req, res) => {
   if (!req.user) return res.redirect('/login');
-  if (!(req.user.real_name && req.user.phone)) return res.redirect('/register');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'index.html'));
 });
 
 app.get('/admin', (req, res) => {
   if (!req.user) return res.redirect('/login');
-  if (!(req.user.real_name && req.user.phone)) return res.redirect('/register');
   if (req.user.status !== 'approved' || req.user.is_admin !== 1) return res.redirect('/');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'index.html'));
@@ -160,25 +157,11 @@ if (require.main === module) {
     lines.push(`  监听地址：${config.host}:${config.port}`);
     lines.push(`  数据库：${config.dbFile}`);
     lines.push(`  上传目录：${config.uploadDir}`);
-    const wechatModes = [];
-    if (config.qrEnabled) wechatModes.push('扫码登录');
-    if (config.mpEnabled) wechatModes.push('快捷登录（公众号授权）');
-    lines.push(`  微信登录：${wechatModes.length ? '已配置（' + wechatModes.join(' + ') + '）' : '未配置'}`);
-    lines.push(
-      `  开发调试登录：${config.devLogin ? '已开启' : '已关闭'}${
-        config.devDefaultAdmin ? '（默认管理员账号：admin）' : ''
-      }`
-    );
-    if (config.wechatEnabled) {
-      lines.push(`  微信回调地址：${config.wechatRedirectUri}`);
-      if (config.adminOpenids.length === 0) {
-        lines.push('  [警告] 未设置 ADMIN_OPENIDS，登录后将没有管理员可以审批用户！');
-      } else {
-        lines.push(`  管理员 OpenID 数量：${config.adminOpenids.length}`);
-      }
-      if (config.devLogin) {
-        lines.push('  [警告] 生产环境请设置 DEV_LOGIN=0 关闭开发调试登录');
-      }
+    lines.push('  登录方式：手机号 + 密码（新注册用户需管理员审批）');
+    if (config.adminPhones.length === 0) {
+      lines.push('  [提示] 尚未配置管理员 ADMIN_PHONES：请先注册，再执行 npm run make-admin -- <手机号> 设为管理员');
+    } else {
+      lines.push(`  管理员手机号：已配置 ${config.adminPhones.length} 个（用这些手机号注册会自动通过审批）`);
     }
     console.log(lines.join('\n'));
   });

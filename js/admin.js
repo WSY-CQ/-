@@ -8,19 +8,13 @@ const { HttpError, wrap } = require('./util');
 const ALLOWED_STATUS = ['approved', 'rejected', 'disabled', 'pending'];
 
 function toAdminUserJson(u) {
-  const registered = Boolean(u.real_name && u.phone);
   return {
     id: u.id,
-    openid: u.openid,
-    nickname: u.nickname,
-    avatar: u.avatar,
     realName: u.real_name || '',
     phone: u.phone || '',
-    registered,
     status: u.status,
     isAdmin: u.is_admin === 1,
     createdAt: u.created_at,
-    registeredAt: u.registered_at || null,
     lastLoginAt: u.last_login_at,
     reviewedAt: u.reviewed_at,
     fileCount: Number(u.file_count || 0),
@@ -40,7 +34,7 @@ router.get(
   })
 );
 
-// 用户列表（按状态/关键字筛选；只含文件数量与体积，不含文件内容）
+// 用户列表（按状态/关键字筛选；只含文件数量与体积，不含密码与文件内容）
 router.get(
   '/api/admin/users',
   wrap(async (req, res) => {
@@ -64,8 +58,8 @@ router.post(
     if (!target) throw new HttpError(404, '用户不存在');
     if (target.id === req.user.id) throw new HttpError(400, '不能修改自己的账号状态');
     if (target.is_admin === 1) throw new HttpError(403, '不能修改管理员账号的状态');
-    if (status === 'approved' && !(target.real_name && target.phone)) {
-      throw new HttpError(409, '该用户尚未提交姓名和手机号，暂不能通过审批');
+    if (status === 'approved' && !target.password_hash) {
+      throw new HttpError(409, '该账号尚未设置密码，暂不能通过审批');
     }
 
     db.setUserStatus(id, status, req.user.id);
@@ -74,7 +68,8 @@ router.post(
       ok: true,
       user: {
         id: updated.id,
-        nickname: updated.nickname,
+        realName: updated.real_name || '',
+        phone: updated.phone,
         status: updated.status,
         reviewedAt: updated.reviewed_at,
       },

@@ -151,51 +151,32 @@
     return 'other';
   }
 
+  function displayNameOf(u) {
+    return (u && (u.realName || u.nickname || u.phone)) || '用户';
+  }
+
   /* ------------------------------ 头像 ------------------------------ */
   function renderAvatar(el, user) {
+    var name = displayNameOf(user);
     el.innerHTML = '';
-    el.style.background = colorFor(user.nickname);
-    el.dataset.initial = firstChar(user.nickname);
-    if (user.avatar) {
-      var img = document.createElement('img');
-      img.alt = '';
-      img.referrerPolicy = 'no-referrer';
-      img.src = user.avatar;
-      img.addEventListener('error', function () {
-        img.remove();
-        el.textContent = el.dataset.initial || '?';
-      });
-      el.appendChild(img);
-    } else {
-      el.textContent = el.dataset.initial || '?';
-    }
+    el.style.background = colorFor(name);
+    el.dataset.initial = firstChar(name);
+    el.textContent = el.dataset.initial || '?';
   }
 
   function avatarHtml(user) {
-    var initial = esc(firstChar(user.nickname));
-    var bg = colorFor(user.nickname);
-    var inner = user.avatar
-      ? '<img data-avatar src="' + esc(user.avatar) + '" alt="" referrerpolicy="no-referrer">'
-      : initial;
+    var name = displayNameOf(user);
+    var initial = esc(firstChar(name));
+    var bg = colorFor(name);
     return (
       '<span class="avatar" style="background:' +
       bg +
       '" data-initial="' +
       initial +
       '">' +
-      inner +
+      initial +
       '</span>'
     );
-  }
-
-  function bindAvatarFallbacks(root) {
-    root.querySelectorAll('img[data-avatar]').forEach(function (img) {
-      img.addEventListener('error', function () {
-        var span = img.parentElement;
-        img.remove();
-        if (span) span.textContent = span.dataset.initial || '?';
-      });
-    });
   }
 
   /* ------------------------------ 请求 ------------------------------ */
@@ -281,7 +262,7 @@
     var cfg = state.cfg || {};
     document.title = cfg.siteName || '文件云盘';
     $('topSiteName').textContent = cfg.siteName || '文件云盘';
-    $('userName').textContent = u.nickname;
+    $('userName').textContent = displayNameOf(u);
     renderAvatar($('userAvatar'), u);
     var isAdmin = u.isAdmin && u.status === 'approved';
     $('navAdmin').classList.toggle('hidden', !isAdmin);
@@ -302,7 +283,6 @@
 
   function route() {
     var u = state.me;
-    if (!u.registered) return (window.location.href = '/register');
     var isAdmin = u.isAdmin && u.status === 'approved';
     if (u.status !== 'approved') return showView('gate');
     if (window.location.pathname === '/admin' && isAdmin) return showView('admin');
@@ -340,7 +320,7 @@
     $('gateTitle').textContent = info.title;
     $('gateDesc').textContent = info.desc;
     renderAvatar($('gateAvatar'), u);
-    $('gateName').textContent = u.nickname;
+    $('gateName').textContent = displayNameOf(u) + (u.phone ? ' · ' + u.phone : '');
   }
 
   var refreshing = false;
@@ -1072,16 +1052,11 @@
   }
 
   function userCardHtml(u) {
+    var displayName = displayNameOf(u);
     var badge = '<span class="badge badge-' + u.status + '">' + (STATUS_TEXT[u.status] || u.status) + '</span>';
     var adminBadge = u.isAdmin ? '<span class="badge badge-admin">管理员</span>' : '';
-    var identity = u.registered
-      ? '<div class="user-identity">姓名：<strong>' +
-        esc(u.realName) +
-        '</strong><span class="identity-sep">·</span>手机号：<strong>' +
-        esc(u.phone) +
-        '</strong></div>'
-      : '<div class="user-identity muted">尚未提交注册信息</div>';
-    var meta = '注册于 ' + fmtTime(u.registeredAt || u.createdAt);
+    var identity = '<div class="user-identity">手机号：<strong>' + esc(u.phone) + '</strong></div>';
+    var meta = '注册于 ' + fmtTime(u.createdAt);
     if (u.lastLoginAt) meta += ' · 最近登录 ' + fmtTime(u.lastLoginAt);
     meta += ' · 文件 ' + u.fileCount + ' 个（' + fmtSize(u.fileBytes) + '）';
 
@@ -1096,7 +1071,7 @@
           '" data-status="' +
           status +
           '" data-nickname="' +
-          esc(u.nickname) +
+          esc(displayName) +
           '">' +
           label +
           '</button>'
@@ -1118,17 +1093,12 @@
       avatarHtml(u) +
       '<div class="user-main">' +
       '<div class="user-title"><span class="user-name">' +
-      esc(u.nickname) +
+      esc(displayName) +
       '</span>' +
       badge +
       adminBadge +
       '</div>' +
       identity +
-      '<div class="user-openid" title="' +
-      esc(u.openid) +
-      '">OpenID: ' +
-      esc(u.openid) +
-      '</div>' +
       '<div class="user-meta">' +
       meta +
       '</div>' +
@@ -1151,7 +1121,6 @@
       return;
     }
     root.innerHTML = a.users.map(userCardHtml).join('');
-    bindAvatarFallbacks(root);
   }
 
   function changeUserStatus(btnEl) {
