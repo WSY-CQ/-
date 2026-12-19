@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>文件云盘</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body class="app-body">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+            <path d="M12 10.5v6m0-6-2.4 2.4M12 10.5l2.4 2.4" />
+          </svg>
+        </span>
+        <span class="brand-name" id="topSiteName">文件云盘</span>
+      </a>
+      <nav class="topnav" aria-label="主导航">
+        <a class="nav-link" href="/" data-nav="files" id="navFiles">我的文件</a>
+        <a class="nav-link hidden" href="/admin" data-nav="admin" id="navAdmin">
+          用户审批
+          <span class="badge hidden" id="pendingBadge">0</span>
+        </a>
+      </nav>
+      <div class="userbox">
+        <span class="avatar" id="userAvatar" aria-hidden="true"></span>
+        <span class="uname" id="userName"></span>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button">退出</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- 待审批 / 已拒绝 / 已停用 -->
+      <section id="viewGate" class="gate hidden">
+        <div class="gate-card">
+          <div class="gate-icon pending" id="gateIcon"></div>
+          <h2 id="gateTitle"></h2>
+          <p id="gateDesc"></p>
+          <div class="gate-user">
+            <span class="avatar" id="gateAvatar"></span>
+            <span id="gateName"></span>
+          </div>
+          <div class="gate-actions">
+            <button class="btn btn-primary" id="gateRefreshBtn" type="button">刷新状态</button>
+            <button class="btn btn-ghost" id="gateLogoutBtn" type="button">退出登录</button>
+          </div>
+          <p class="gate-tip">审批通过后点击「刷新状态」即可进入文件空间。</p>
+        </div>
+      </section>
+
+      <!-- 我的文件 -->
+      <section id="viewFiles" class="hidden">
+        <div class="page-head">
+          <div>
+            <h2>我的文件</h2>
+            <p class="muted">仅你本人可见，其他用户（包括管理员）无法查看或下载你上传的文件。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-primary" id="pickBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4m0 0-4 4m4-4 4 4" />
+                <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+              </svg>
+              上传文件
+            </button>
+          </div>
+        </div>
+
+        <input type="file" id="fileInput" multiple hidden />
+
+        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="上传文件">
+          <span class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4m0 0-4 4m4-4 4 4" />
+              <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+            </svg>
+          </span>
+          <div class="dropzone-text">
+            <strong>将文件拖到此处，或 <span class="link-btn">点击选择文件</span></strong>
+            <span>支持一次选择多个文件，单个文件不超过 <span id="maxSizeText">100 MB</span></span>
+          </div>
+        </div>
+
+        <div id="uploadPanel" class="upload-panel hidden">
+          <div class="upload-head">
+            <span>上传队列</span>
+            <span id="uploadSummary" class="muted"></span>
+          </div>
+          <ul id="uploadList" class="upload-list"></ul>
+        </div>
+
+        <div class="toolbar">
+          <div class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.2-3.2" />
+            </svg>
+            <input id="searchInput" type="search" placeholder="搜索我的文件…" autocomplete="off" />
+          </div>
+          <div class="muted" id="fileSummary"></div>
+        </div>
+
+        <div class="file-table-wrap">
+          <table class="file-table" id="fileTable">
+            <thead>
+              <tr>
+                <th>文件名</th>
+                <th class="col-size">大小</th>
+                <th class="col-time">上传时间</th>
+                <th class="col-act">操作</th>
+              </tr>
+            </thead>
+            <tbody id="fileTbody"></tbody>
+          </table>
+          <div id="emptyState" class="empty hidden">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                <path d="M9 13.5h6" />
+              </svg>
+            </div>
+            <h3 id="emptyTitle">还没有文件</h3>
+            <p id="emptyDesc">把文件拖到上方区域，或点击「上传文件」开始上传。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 管理员：用户审批 -->
+      <section id="viewAdmin" class="hidden">
+        <div class="page-head">
+          <div>
+            <h2>用户审批</h2>
+            <p class="muted">新用户需审批通过后才能使用文件功能；可随时停用或恢复账号。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-ghost" id="adminRefresh" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4" />
+                <path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
+              </svg>
+              刷新
+            </button>
+          </div>
+        </div>
+
+        <div class="stats" id="adminStats"></div>
+
+        <div class="toolbar">
+          <div class="tabs" id="adminTabs" role="tablist"></div>
+          <div class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.2-3.2" />
+            </svg>
+            <input id="adminSearch" type="search" placeholder="搜索昵称或 OpenID…" autocomplete="off" />
+          </div>
+        </div>
+
+        <div id="adminList" class="user-list"></div>
+      </section>
+    </main>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <dialog id="confirmDialog" class="dialog">
+      <form method="dialog">
+        <div class="dialog-body">
+          <h3 id="confirmTitle">确认操作</h3>
+          <p id="confirmText"></p>
+        </div>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" id="confirmCancel" value="cancel" type="submit">取消</button>
+          <button class="btn btn-danger" id="confirmOk" value="ok" type="submit">确定</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="/js/app.js"></script>
+  </body>
+</html>

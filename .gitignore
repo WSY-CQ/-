@@ -1,0 +1,10 @@
+# 依赖与运行时数据（不要提交到仓库）
+node_modules/
+data/
+.env
+
+# 日志与系统文件
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 · 文件云盘</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body class="login-body">
+    <main class="login-wrap">
+      <section class="login-card">
+        <div class="brand brand-lg">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+              <path d="M12 10.5v6m0-6-2.4 2.4M12 10.5l2.4 2.4" />
+            </svg>
+          </span>
+          <div>
+            <h1 id="siteName">文件云盘</h1>
+            <p class="brand-sub">安全上传 · 个人空间 · 审批使用</p>
+          </div>
+        </div>
+
+        <div id="alert" class="alert hidden" role="alert"></div>
+        <div id="loadingBox" class="login-loading">正在加载登录方式…</div>
+
+        <div id="wechatBox" class="hidden">
+          <a class="btn btn-wechat btn-block" href="/auth/wechat">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M9.2 4C5.2 4 2 6.7 2 10c0 1.9 1 3.5 2.7 4.7l-.7 2.3 2.6-1.4c.8.2 1.7.4 2.6.4h.5c-.2-.6-.3-1.3-.3-2 0-3.2 3-5.8 6.8-5.8h.5C15.9 5.9 12.8 4 9.2 4zm-2.5 3.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm5 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8z" />
+              <path d="M22 14.1c0-2.7-2.7-4.9-5.9-4.9s-5.9 2.2-5.9 4.9 2.7 4.9 5.9 4.9c.7 0 1.4-.1 2.1-.3l2.1 1.2-.6-1.9c1.4-1 2.3-2.4 2.3-3.9zm-7.8-1.4a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5zm3.9 0a.75.75 0 1 1 0 1.5.75.75 0 0 1 0-1.5z" />
+            </svg>
+            微信扫码登录
+          </a>
+          <p class="hint">首次登录后需等待管理员审批通过，即可上传与下载自己的文件；所有文件仅本人可见。</p>
+        </div>
+
+        <div id="devBox" class="hidden">
+          <div class="divider"><span>开发调试登录</span></div>
+          <form id="devForm" class="dev-form" autocomplete="off">
+            <label class="sr-only" for="devUser">测试账号</label>
+            <input
+              id="devUser"
+              name="username"
+              class="input"
+              placeholder="输入测试账号，如 admin 或 zhangsan"
+              maxlength="20"
+              required
+            />
+            <button id="devSubmit" class="btn btn-primary btn-block" type="submit">进入系统</button>
+          </form>
+          <p class="hint">
+            当前未配置微信登录参数（或显式开启 DEV_LOGIN）。<code>admin</code> 为默认管理员，其余新账号登录后需管理员审批。
+          </p>
+        </div>
+      </section>
+      <p class="login-foot">仅限授权人员使用 · 每个账号只能查看自己上传的文件</p>
+    </main>
+    <script src="/js/login.js"></script>
+  </body>
+</html>

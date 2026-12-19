@@ -1,0 +1,178 @@
+'use strict';
+
+const path = require('node:path');
+const express = require('express');
+const config = require('./src/config');
+const db = require('./src/db');
+const auth = require('./src/auth');
+const filesRouter = require('./src/files');
+const adminRouter = require('./src/admin');
+const { HttpError } = require('./src/util');
+
+const PUBLIC_DIR = path.join(config.root, 'public');
+const app = express();
+
+app.disable('x-powered-by');
+if (config.trustProxy) app.set('trust proxy', 1);
+
+// 基础安全响应头
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; " +
+      "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
+  next();
+});
+
+app.use(auth.attachUser);
+
+// JSON 请求体解析（上传接口是原始字节流，跳过 JSON 解析）
+const jsonParser = express.json({ limit: '64kb' });
+app.use((req, res, next) => {
+  if (req.method === 'POST' && req.path === '/api/files') return next();
+  return jsonParser(req, res, next);
+});
+
+// 简易 CSRF 防护：所有写操作必须带自定义请求头（跨站表单无法伪造）
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  if (req.get('x-requested-with') === 'jobweb') return next();
+  if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
+    return res.status(403).json({ error: '非法请求来源', code: 'bad_request' });
+  }
+  return next();
+});
+
+app.get('/healthz', (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+
+// 静态资源（不做目录索引）
+app.use(
+  express.static(PUBLIC_DIR, {
+    index: false,
+    etag: true,
+    setHeaders(res) {
+      res.setHeader('Cache-Control', 'no-cache');
+    },
+  })
+);
+
+// 接口与登录路由
+app.use(auth.router);
+app.use(filesRouter);
+app.use(adminRouter);
+
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
+app.use('/auth', (req, res) => res.status(404).json({ error: '接口不存在' }));
+
+// 页面路由
+app.get('/login', (req, res) => {
+  if (req.user) return res.redirect('/');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(PUBLIC_DIR, 'login.html'));
+});
+
+app.get('/', (req, res) => {
+  if (!req.user) return res.redirect('/login');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+});
+
+app.get('/admin', (req, res) => {
+  if (!req.user) return res.redirect('/login');
+  if (req.user.status !== 'approved' || req.user.is_admin !== 1) return res.redirect('/');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+});
+
+// 兜底
+app.use((req, res) => {
+  if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
+    return res.status(404).json({ error: '接口不存在' });
+  }
+  if (req.method === 'GET') return res.redirect('/');
+  return res.status(404).type('text/plain').send('404 Not Found');
+});
+
+// 统一错误处理
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (res.headersSent) return res.destroy();
+  let status = 500;
+  let message = '服务器内部错误';
+  if (err instanceof HttpError) {
+    status = err.status;
+    message = err.message;
+  } else if (err && err.type === 'entity.too.large') {
+    status = 413;
+    message = '请求体过大';
+  } else if (err && err.type === 'entity.parse.failed') {
+    status = 400;
+    message = '请求格式错误';
+  } else if (err && err.code === 'ECONNRESET') {
+    status = 400;
+    message = '连接已中断';
+  } else {
+    console.error('[error]', err);
+  }
+  if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
+    return res.status(status).json({ error: message });
+  }
+  return res.status(status).type('text/plain').send(message);
+});
+
+/* ------------------------------- 启动 ------------------------------- */
+
+if (require.main === module) {
+  db.purgeExpiredSessions();
+  const server = app.listen(config.port, config.host, () => {
+    const lines = [];
+    lines.push(`[启动] ${config.siteName} 已启动：${config.baseUrl}`);
+    lines.push(`  监听地址：${config.host}:${config.port}`);
+    lines.push(`  数据库：${config.dbFile}`);
+    lines.push(`  上传目录：${config.uploadDir}`);
+    lines.push(
+      `  微信登录：${
+        config.wechatEnabled
+          ? `已配置（${config.wechatMode === 'mp' ? '公众号网页授权' : '网站应用扫码登录'}）`
+          : '未配置'
+      }`
+    );
+    lines.push(
+      `  开发调试登录：${config.devLogin ? '已开启' : '已关闭'}${
+        config.devDefaultAdmin ? '（默认管理员账号：admin）' : ''
+      }`
+    );
+    if (config.wechatEnabled) {
+      lines.push(`  微信回调地址：${config.wechatRedirectUri}`);
+      if (config.adminOpenids.length === 0) {
+        lines.push('  [警告] 未设置 ADMIN_OPENIDS，登录后将没有管理员可以审批用户！');
+      } else {
+        lines.push(`  管理员 OpenID 数量：${config.adminOpenids.length}`);
+      }
+      if (config.devLogin) {
+        lines.push('  [警告] 生产环境请设置 DEV_LOGIN=0 关闭开发调试登录');
+      }
+    }
+    console.log(lines.join('\n'));
+  });
+
+  const shutdown = () => {
+    server.close(() => {
+      try {
+        db.db.close();
+      } catch (_) {
+        /* ignore */
+      }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+module.exports = app;

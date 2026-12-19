@@ -1,2 +1,265 @@
-# web
-私有网页
+# 文件云盘（jobweb）
+
+一个带审批流程的个人文件上传 / 下载站点：**微信登录 → 管理员审批 → 每个用户只能看到和管理自己上传的文件**。用户、审批状态、会话与文件元数据全部存储在 SQL 数据库（SQLite）中。
+
+- 登录方式：微信扫码登录（微信开放平台「网站应用」）或公众号网页授权；未配置微信参数时自动进入**开发调试登录**，本地开箱即用。
+- 审批流程：新用户首次登录为「待审批」，管理员在「用户审批」页通过 / 拒绝 / 停用 / 恢复；审批状态每次请求实时读取数据库，停用立即生效。
+- 文件隔离：列表、下载、删除的 SQL 全部带 `user_id = 当前登录用户` 条件；管理员也只能看到自己的文件，审批面板仅显示每个用户的文件数量与占用体积。
+- 界面：原生 HTML / CSS / JS，桌面与移动端自适应，无任何外部 CDN 依赖。
+
+## 界面预览
+
+| 微信登录页 | 待审批页 |
+| --- | --- |
+| ![微信登录](docs/screenshots/login-wechat.png) | ![待审批](docs/screenshots/gate-pending.png) |
+
+| 我的文件 | 用户审批（管理员） |
+| --- | --- |
+| ![我的文件](docs/screenshots/files.png) | ![用户审批](docs/screenshots/admin-pending.png) |
+
+<img src="docs/screenshots/mobile-files.png" alt="移动端" width="300" />
+
+## 技术栈
+
+| 层 | 选型 |
+| --- | --- |
+| 运行时 | Node.js ≥ 22.5（使用内置 `node:sqlite`，不需要编译原生模块） |
+| Web 框架 | Express 4（项目唯一的 npm 依赖） |
+| 数据库 | SQLite（WAL 模式），文件 `data/app.db` |
+| 文件存储 | 本地磁盘 `data/uploads/<用户ID>/<时间戳-UUID>` |
+| 前端 | 原生 HTML + CSS + JavaScript，无构建步骤 |
+| 会话 | 随机 64 位十六进制 Token + HttpOnly Cookie，数据库只保存 SHA-256 摘要 |
+
+## 快速开始（本地体验）
+
+需要 Node.js 22.5 及以上版本（`node -v` 检查）。
+
+```powershell
+cd D:\jobweb
+npm install
+Copy-Item .env.example .env
+npm start
+```
+
+打开 <http://localhost:3000>：
+
+1. 未配置微信参数时，登录页显示「开发调试登录」。输入 `admin` 进入系统（未设置 `ADMIN_OPENIDS` 时默认管理员），可以看到「用户审批」菜单。
+2. 退出登录，输入 `zhangsan`，会看到「账号审核中」页面，此时文件接口全部返回 403。
+3. 再以 `admin` 登录 → 用户审批 → 通过 `zhangsan` → 回到 `zhangsan` 页面点击「刷新状态」即可上传、下载自己的文件。
+4. 用另一个账号（如 `lisi`，同样需要审批）登录，可以看到它完全看不到 `zhangsan` 的文件。
+
+开发调试模式说明：`DEV_LOGIN` 留空时，**未配置微信参数则自动开启、配置后自动关闭**；`DEV_LOGIN=0` 可强制关闭，`DEV_LOGIN=1` 可强制开启（生产环境不要强制开启）。调试账号的 openid 形如 `dev:zhangsan`。
+
+## 微信登录配置（正式使用）
+
+### 1. 准备微信账号
+
+- **方式 A：网站应用扫码登录（默认，`WECHAT_MODE=qr`）**
+  1. 登录 [微信开放平台](https://open.weixin.qq.com) 创建「网站应用」并通过审核，获得 `AppID` 与 `AppSecret`。
+  2. 在应用详情中把「授权回调域」设置为你的域名（例如 `files.example.com`，不带 `https://` 和路径）。
+- **方式 B：公众号网页授权（`WECHAT_MODE=mp`）**
+  - 适用于用户在微信内置浏览器中打开站点。需要已认证的服务号，并在公众号后台「设置与开发 → 公众号设置 → 功能设置」中把「网页授权域名」设置为你的域名。
+
+服务器需要一个公网可访问的域名（建议 HTTPS）。微信回调地址为 `${BASE_URL}/auth/wechat/callback`，也可以用 `WECHAT_REDIRECT_URI` 单独指定。
+
+### 2. 填写 `.env`
+
+```ini
+BASE_URL=https://files.example.com
+WECHAT_APPID=wx1234567890abcdef
+WECHAT_SECRET=你的AppSecret
+WECHAT_MODE=qr
+DEV_LOGIN=0
+ADMIN_OPENIDS=
+```
+
+重启服务后，登录页只显示「微信扫码登录」。
+
+### 3. 设置管理员
+
+管理员来源有两种，任选其一：
+
+- **推荐：命令行提升**。先用自己的微信扫码登录一次（此时是待审批状态），然后在服务器执行：
+
+  ```powershell
+  npm run make-admin -- list          # 查看所有用户与 openid
+  npm run make-admin -- <openid或ID>  # 设为管理员并审批通过
+  ```
+
+- **环境变量**：把自己的 openid 填入 `ADMIN_OPENIDS`（多个用英文逗号分隔）。每次启动时同步：列表中的账号登录即自动审批通过并获得管理员权限，无需手工审批。
+
+> 注意：配置了 `WECHAT_APPID` / `WECHAT_SECRET` 但没有配置任何管理员时，启动日志会打印警告，此时没有账号可以审批其他用户，请按上面的方法设置管理员。
+
+## 配置项
+
+复制 `.env.example` 为 `.env` 后修改，重启生效。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `3000` | 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `BASE_URL` | `http://localhost:${PORT}` | 对外访问地址，用于拼接微信回调地址与判断是否启用 Secure Cookie |
+| `SITE_NAME` | `文件云盘` | 站点名称（登录页、顶栏、页面标题） |
+| `DATA_DIR` | `./data` | 数据目录（相对项目根目录），存放 `app.db` 与 `uploads/` |
+| `MAX_FILE_SIZE_MB` | `100` | 单个文件大小上限（MB） |
+| `SESSION_DAYS` | `30` | 登录会话有效期（天） |
+| `TRUST_PROXY` | 按 `BASE_URL` 是否 https | 部署在 Nginx 等反向代理后设为 `1` |
+| `COOKIE_SECURE` | 按 `BASE_URL` 是否 https | 强制 Cookie 仅 HTTPS 传输 |
+| `WECHAT_APPID` | 空 | 微信开放平台网站应用 / 公众号 AppID |
+| `WECHAT_SECRET` | 空 | 对应 AppSecret |
+| `WECHAT_MODE` | `qr` | `qr` 网站应用扫码登录；`mp` 公众号网页授权（scope `snsapi_userinfo`） |
+| `WECHAT_REDIRECT_URI` | `${BASE_URL}/auth/wechat/callback` | 自定义 OAuth 回调地址 |
+| `ADMIN_OPENIDS` | 空 | 管理员 openid 列表，英文逗号分隔（开发模式默认 `dev:admin`） |
+| `DEV_LOGIN` | 留空 | 开发调试登录开关：留空自动、`1` 强制开启、`0` 关闭 |
+| `WECHAT_OPEN_BASE` / `WECHAT_API_BASE` | 微信官方域名 | 仅测试用，一般无需设置 |
+
+## 审批与权限模型
+
+**用户状态**
+
+```
+pending（待审批）──通过──▶ approved（已通过）◀──恢复──▶ disabled（已停用）
+      │                        │
+      └──拒绝──▶ rejected ◀───┘（rejected 也可改为 approved / disabled）
+```
+
+- 新用户首次登录（微信或调试账号）自动注册为 `pending`，只能看到「账号审核中」页。
+- 管理员在「用户审批」页按状态筛选（待审批 / 已通过 / 已拒绝 / 已停用 / 全部），支持按昵称或 OpenID 搜索，可执行：通过、拒绝、停用、恢复使用。
+- 管理员账号（`is_admin = 1`）不能在页面上被停用、拒绝或修改；管理员也不能修改自己的状态。
+- 除列表、下载、删除外，未通过审批的用户调用上传接口同样返回 403（`code` 为 `pending` / `rejected` / `disabled`）。
+- 每次请求都会从数据库实时读取用户状态，因此停用 / 拒绝会立即生效，无需等待会话过期。
+- 拒绝或停用不会删除用户的文件；恢复后文件仍在。
+
+**文件隔离**
+
+- 所有文件操作都带当前登录用户条件：`WHERE id = ? AND user_id = ?`；访问他人的文件 ID 一律返回 404，不泄露文件是否存在。
+- 文件列表只返回 `files WHERE user_id = ?` 的数据。
+- 管理员在审批面板只能看到每个用户的文件数量和占用字节数，看不到文件名，也不能下载或删除其他用户的文件。
+- 物理存储同样按用户分目录：`data/uploads/<user_id>/<时间戳-UUID>`，上传文件名只作为元数据保存，不参与磁盘路径拼接。
+
+## 数据存储
+
+SQLite 数据库文件 `data/app.db`（WAL 模式）：
+
+```sql
+-- 用户表
+users (id, openid UNIQUE, unionid, nickname, avatar,
+       status 'pending|approved|rejected|disabled', is_admin,
+       created_at, last_login_at, reviewed_at, reviewed_by)
+
+-- 文件表（original_name 为展示/下载名，stored_name 为磁盘文件名）
+files (id, user_id → users.id, original_name, stored_name, mime, size, sha256, created_at)
+
+-- 会话表（id 为会话 Token 的 SHA-256 摘要，不保存明文 Token）
+sessions (id PRIMARY KEY, user_id → users.id, created_at, expires_at, ip, user_agent)
+```
+
+- 物理文件位于 `data/uploads/<user_id>/`；上传过程先写入 `.part` 临时文件，成功后原子重命名，中断或超限自动清理。
+- 每个文件在上传时计算 SHA-256 存入数据库。
+- **备份**：停止服务后整体拷贝 `data/` 目录（数据库 + 上传文件）即可；`.gitignore` 已忽略 `data/` 和 `.env`，不会被提交进仓库。
+
+## 接口一览
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/auth/config` | 公开 | 登录页配置（站点名、是否启用微信 / 调试登录、文件大小上限） |
+| GET | `/auth/wechat` | 公开 | 跳转微信授权页（设置一次性 `state` Cookie） |
+| GET | `/auth/wechat/callback` | 公开 | 微信回调：校验 state → code 换 token → 拉取用户资料 → 注册 / 登录 |
+| POST | `/auth/dev-login` | 调试模式 | 调试账号登录 `{ username }` |
+| POST | `/auth/logout` | 登录 | 退出登录（删除服务端会话） |
+| GET | `/api/me` | 登录 | 当前用户信息与配置；管理员额外返回 `pendingCount` |
+| GET | `/api/files` | 已审批 | 当前用户自己的文件列表、数量、总占用 |
+| POST | `/api/files` | 已审批 | 上传文件：请求体为原始字节，`X-File-Name`（`encodeURIComponent` 编码）、`X-File-Type` 请求头 |
+| GET | `/api/files/:id/download` | 已审批（仅本人） | 下载自己的文件，`Content-Disposition` 带 UTF-8 文件名 |
+| DELETE | `/api/files/:id` | 已审批（仅本人） | 删除自己的文件（数据库记录 + 磁盘文件） |
+| GET | `/api/admin/overview` | 管理员 | 用户状态统计、文件总数与总占用 |
+| GET | `/api/admin/users?status=&q=` | 管理员 | 用户列表（含每人文件数与占用），`status` 为 `pending/approved/rejected/disabled/all` |
+| POST | `/api/admin/users/:id/status` | 管理员 | 审批 / 停用 / 恢复 `{ status: 'approved' | 'rejected' | 'disabled' | 'pending' }` |
+| GET | `/healthz` | 公开 | 健康检查 |
+
+所有写接口（POST / DELETE）必须携带请求头 `X-Requested-With: jobweb`，用于防止跨站请求伪造。
+
+## 安全设计
+
+- **会话**：登录成功后生成 32 字节随机 Token 写入 `HttpOnly; SameSite=Lax` Cookie，数据库只保存其 SHA-256；退出登录即删除服务端会话，重放旧 Cookie 无效。
+- **微信 OAuth**：随机 `state` 同时写入短时效 HttpOnly Cookie 并随授权请求发送，回调严格比对，用后即清，防止 CSRF 与重放；用户资料全部按纯文本存储与输出（前端统一转义）。
+- **上传**：`multipart` 之外采用原始字节流直传，边接收边限制大小，超限立即返回 413 并删除临时文件；空文件拒绝；文件名清洗控制字符、路径分隔符、超长与首部点号。
+- **下载**：统一 `Content-Type: application/octet-stream` + `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`，避免上传的 HTML / SVG 在本站域内被执行。
+- **响应头**：CSP（`default-src 'self'`、`img-src 'self' data: https: http:` 等）、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`。
+- **错误信息**：访问他人资源统一返回 404；服务端 500 只返回通用提示，详情仅记录在服务端日志。
+
+## 目录结构
+
+```
+D:\jobweb
+├─ server.js              入口：中间件、页面路由、静态资源、错误处理、启动日志
+├─ src/
+│  ├─ config.js           .env 读取与配置聚合
+│  ├─ db.js               SQLite 初始化、建表、用户 / 会话 / 文件数据访问
+│  ├─ auth.js             Cookie 会话、权限中间件、微信 OAuth、调试登录
+│  ├─ files.js            上传（流式限长 + sha256）、列表、下载、删除
+│  ├─ admin.js            管理员统计、用户列表、审批 / 停用 / 恢复
+│  └─ util.js             HttpError、异步包装、文件名清洗、Content-Disposition 等
+├─ public/
+│  ├─ login.html / index.html
+│  ├─ css/style.css
+│  ├─ js/login.js / app.js
+│  └─ favicon.svg
+├─ scripts/make-admin.js  命令行查看用户 / 设置管理员
+├─ test/e2e.mjs           端到端测试（开发调试模式 + 模拟微信 OAuth）
+├─ docs/screenshots/      README 截图
+├─ .env.example
+├─ package.json
+└─ README.md
+```
+
+## 测试
+
+```bash
+npm test
+```
+
+`test/e2e.mjs` 不依赖测试框架，会启动真实服务进程与临时数据目录，共 26 项检查，覆盖：
+
+- **场景一：开发调试模式**（20 项）——未登录跳转、CSRF 头校验、新用户待审批且接口 403、管理员审批、中文 / 二进制文件上传下载、跨用户隔离（下载 / 删除他人文件返回 404，管理员同样看不到他人文件）、普通用户越权调用管理接口、空文件 / 缺文件名 / 超限 413、磁盘无残留 `.part`、路径穿越文件名清洗、删除同步清理磁盘、拒绝 / 停用 / 恢复、页面访问控制、退出登录后旧 Cookie 失效。
+- **场景二：模拟微信 OAuth**（6 项）——启动一个本地模拟微信服务器，验证授权跳转参数、state 缺失 / 不匹配 / 重放拦截、无效 code 报错回登录页、首次登录待审批与资料（头像升级 https）、`ADMIN_OPENIDS` 自动管理员、重复登录复用同一账号、文件隔离。
+
+## 生产部署建议
+
+1. **进程守护**：Linux 用 systemd 或 `pm2 start server.js --name jobweb`；Windows 可用 `pm2`、`nssm` 注册为服务，或任务计划程序开机启动 `npm start`。
+2. **Nginx 反向代理示例**（注意 `client_max_body_size` 要大于 `MAX_FILE_SIZE_MB`）：
+
+   ```nginx
+   server {
+     listen 443 ssl;
+     server_name files.example.com;
+     # ssl_certificate / ssl_certificate_key ...
+
+     client_max_body_size 120m;   # ≥ MAX_FILE_SIZE_MB
+
+     location / {
+       proxy_pass http://127.0.0.1:3000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Real-IP $remote_addr;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_request_buffering off;   # 大文件流式转发
+     }
+   }
+   ```
+
+   此时 `.env` 设置 `BASE_URL=https://files.example.com`、`TRUST_PROXY=1`（Secure Cookie 会自动启用）。
+3. **上线前检查**：`WECHAT_APPID` / `WECHAT_SECRET` 已填、`ADMIN_OPENIDS` 或 `npm run make-admin` 已设置管理员、`DEV_LOGIN` 未强制为 `1`（配置微信后留空即自动关闭）、已配置定期备份 `data/` 目录。
+4. 需在微信开放平台 / 公众号后台把授权回调域设置为 `BASE_URL` 的域名，否则扫码后会提示 `redirect_uri` 参数错误。
+
+## 常见问题
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 扫码后提示「redirect_uri 参数错误」或登录后报「无法连接微信服务器」 | 微信后台「授权回调域」与 `BASE_URL` 域名不一致；或服务器无法访问 `api.weixin.qq.com`；或 `BASE_URL` 不是外网可访问地址 |
+| 登录后所有人都停在「账号审核中」 | 没有管理员。执行 `npm run make-admin -- list` 找到 openid，再 `npm run make-admin -- <openid>`；或把 openid 写入 `ADMIN_OPENIDS` |
+| 启动报 `Cannot find module 'node:sqlite'` | Node 版本低于 22.5，升级到 Node 22 LTS 及以上 |
+| 上传大文件失败 | 调大 `MAX_FILE_SIZE_MB`，反向代理同时调大 `client_max_body_size`，前端会先按配置拦截超限文件 |
+| `npm run make-admin` / 数据库被占用（`SQLITE_BUSY`） | 极少发生（已设 WAL 与 5 秒忙等待），重试一次即可 |
+| 端口被占用 | 修改 `.env` 的 `PORT`，或结束占用 3000 端口的进程 |
+| 修改了 `.env` 不生效 | `.env` 只在启动时读取，重启服务即可；注意系统环境变量优先于 `.env` |
