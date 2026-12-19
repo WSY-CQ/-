@@ -4,10 +4,16 @@ const crypto = require('node:crypto');
 const express = require('express');
 const config = require('./config');
 const db = require('./db');
-const { HttpError, wrap, nowIso, sha256Hex } = require('./util');
+const { HttpError, wrap, nowIso, sha256Hex, normalizeRealName, normalizePhone } = require('./util');
 
 const COOKIE_SID = 'sid';
 const COOKIE_STATE = 'oauth_state';
+const COOKIE_MODE = 'oauth_mode';
+
+/** 是否已完成姓名 + 手机号绑定（未绑定的微信用户只能访问 /register 与注册接口） */
+function isUserRegistered(u) {
+  return Boolean(u && u.real_name && u.phone);
+}
 
 /* ----------------------------- Cookie 工具 ----------------------------- */
 
@@ -55,6 +61,9 @@ function publicUser(u) {
     avatar: u.avatar,
     status: u.status,
     isAdmin: u.is_admin === 1,
+    realName: u.real_name || '',
+    phone: u.phone || '',
+    registered: isUserRegistered(u),
     createdAt: u.created_at,
     lastLoginAt: u.last_login_at,
   };
@@ -64,6 +73,8 @@ function publicConfig() {
   return {
     siteName: config.siteName,
     wechatEnabled: config.wechatEnabled,
+    wechatQrEnabled: config.qrEnabled,
+    wechatMpEnabled: config.mpEnabled,
     devLogin: config.devLogin,
     maxFileSize: config.maxFileSize,
     maxFileSizeMB: config.maxFileSizeMB,
@@ -179,23 +190,43 @@ function normalizeAvatar(url) {
   return /^https:\/\//.test(u) ? u : '';
 }
 
-function buildAuthorizeUrl(state) {
+function oauthCredentials(mode) {
+  if (mode === 'mp') {
+    return {
+      appId: config.wechatMp.appId,
+      secret: config.wechatMp.secret,
+      scope: 'snsapi_userinfo',
+      path: '/connect/oauth2/authorize',
+      enabled: config.mpEnabled,
+    };
+  }
+  return {
+    appId: config.wechatQr.appId,
+    secret: config.wechatQr.secret,
+    scope: 'snsapi_login',
+    path: '/connect/qrconnect',
+    enabled: config.qrEnabled,
+  };
+}
+
+function buildAuthorizeUrl(mode, state) {
+  const creds = oauthCredentials(mode);
   const params = new URLSearchParams({
-    appid: config.wechatAppId,
+    appid: creds.appId,
     redirect_uri: config.wechatRedirectUri,
     response_type: 'code',
-    scope: config.wechatMode === 'mp' ? 'snsapi_userinfo' : 'snsapi_login',
+    scope: creds.scope,
     state,
   });
-  const path = config.wechatMode === 'mp' ? '/connect/oauth2/authorize' : '/connect/qrconnect';
-  return `${config.wechatOpenBase}${path}?${params.toString()}#wechat_redirect`;
+  return `${config.wechatOpenBase}${creds.path}?${params.toString()}#wechat_redirect`;
 }
 
 /** 用 code 换取微信用户资料：先 access_token，再 userinfo（失败时退化为仅 openid） */
-async function resolveWechatProfile(code) {
+async function resolveWechatProfile(code, mode) {
+  const creds = oauthCredentials(mode);
   const tokenUrl =
-    `${config.wechatApiBase}/sns/oauth2/access_token?appid=${encodeURIComponent(config.wechatAppId)}` +
-    `&secret=${encodeURIComponent(config.wechatSecret)}&code=${encodeURIComponent(code)}&grant_type=authorization_code`;
+    `${config.wechatApiBase}/sns/oauth2/access_token?appid=${encodeURIComponent(creds.appId)}` +
+    `&secret=${encodeURIComponent(creds.secret)}&code=${encodeURIComponent(code)}&grant_type=authorization_code`;
   const tokenData = await fetchJson(tokenUrl);
   if (!tokenData || tokenData.errcode || !tokenData.openid) {
     const detail = tokenData && (tokenData.errmsg || tokenData.errcode);
@@ -240,42 +271,98 @@ router.get('/api/me', (req, res) => {
   res.json({ user, config: publicConfig() });
 });
 
-// 发起微信登录
+// 发起微信登录：?mode=qr（网站应用扫码）或 ?mode=mp（公众号快捷登录）
 router.get('/auth/wechat', (req, res) => {
+  const requested = String(req.query.mode || '').toLowerCase();
+  let mode = requested === 'mp' || requested === 'qr' ? requested : config.qrEnabled ? 'qr' : 'mp';
   if (!config.wechatEnabled) {
-    return res.redirect('/login?error=' + encodeURIComponent('尚未配置微信登录参数（WECHAT_APPID / WECHAT_SECRET）'));
+    return res.redirect(
+      '/login?error=' + encodeURIComponent('尚未配置微信登录参数（WECHAT_APPID / WECHAT_SECRET）')
+    );
+  }
+  const creds = oauthCredentials(mode);
+  if (!creds.enabled) {
+    const msg =
+      mode === 'mp'
+        ? '尚未配置微信快捷登录参数（公众号 WECHAT_MP_APPID / WECHAT_MP_SECRET）'
+        : '尚未配置微信扫码登录参数（网站应用 WECHAT_APPID / WECHAT_SECRET）';
+    return res.redirect('/login?error=' + encodeURIComponent(msg));
   }
   const state = crypto.randomBytes(16).toString('hex');
   appendCookie(res, COOKIE_STATE, state, STATE_COOKIE_OPTS);
-  res.redirect(buildAuthorizeUrl(state));
+  appendCookie(res, COOKIE_MODE, mode, STATE_COOKIE_OPTS);
+  res.redirect(buildAuthorizeUrl(mode, state));
 });
 
-// 微信授权回调
+// 微信授权回调（扫码与快捷登录共用；具体方式写在 oauth_mode Cookie 中）
 router.get(
   '/auth/wechat/callback',
   wrap(async (req, res) => {
+    const clearOAuthCookies = () => {
+      const expired = { ...STATE_COOKIE_OPTS, maxAge: 0 };
+      appendCookie(res, COOKIE_STATE, '', expired);
+      appendCookie(res, COOKIE_MODE, '', expired);
+    };
     const fail = (msg) => {
-      appendCookie(res, COOKIE_STATE, '', { ...STATE_COOKIE_OPTS, maxAge: 0 });
+      clearOAuthCookies();
       res.redirect('/login?error=' + encodeURIComponent(msg));
     };
     if (!config.wechatEnabled) return fail('尚未配置微信登录参数');
     const { code, state } = req.query;
-    const saved = parseCookies(req.headers.cookie || '')[COOKIE_STATE];
-    appendCookie(res, COOKIE_STATE, '', { ...STATE_COOKIE_OPTS, maxAge: 0 });
+    const cookies = parseCookies(req.headers.cookie || '');
+    const saved = cookies[COOKIE_STATE];
+    const savedMode = cookies[COOKIE_MODE] === 'mp' ? 'mp' : cookies[COOKIE_MODE] === 'qr' ? 'qr' : '';
+    const mode = savedMode || (config.qrEnabled ? 'qr' : 'mp');
     if (!state || !saved || String(state) !== saved) {
-      return fail('登录状态已过期或校验失败，请重新扫码登录');
+      return fail('登录状态已过期或校验失败，请重新登录');
     }
-    if (!code) return fail('微信授权未返回 code，请重新扫码登录');
+    if (!oauthCredentials(mode).enabled) {
+      return fail('对应的微信登录方式未配置，请重新选择登录方式');
+    }
+    if (!code) return fail('微信授权未返回 code，请重新登录');
     try {
-      const profile = await resolveWechatProfile(String(code));
+      const profile = await resolveWechatProfile(String(code), mode);
       const user = db.loginOrRegister(profile);
       createSession(res, user.id, req);
-      res.redirect('/');
+      clearOAuthCookies();
+      // 未绑定姓名与手机号的新微信用户，先进入注册界面
+      res.redirect(isUserRegistered(user) ? '/' : '/register');
     } catch (err) {
       console.error('[wechat] 登录失败：', err.message);
       const isAuthErr = String(err.message || '').startsWith('微信授权失败');
       fail(isAuthErr ? err.message : '无法连接微信服务器，请稍后重试');
     }
+  })
+);
+
+// 提交注册绑定信息（姓名 + 手机号）
+router.post(
+  '/api/register',
+  requireLogin,
+  wrap(async (req, res) => {
+    const current = db.getUserById(req.user.id);
+    if (!current) throw new HttpError(401, '请先登录', 'unauthorized');
+    if (isUserRegistered(current)) throw new HttpError(409, '账号已完成绑定，无需重复提交');
+    const body = req.body || {};
+    const nameResult = normalizeRealName(body.realName != null ? body.realName : body.name);
+    if (nameResult.error) throw new HttpError(400, nameResult.error);
+    const phoneResult = normalizePhone(body.phone);
+    if (phoneResult.error) throw new HttpError(400, phoneResult.error);
+
+    const occupied = db.getUserByPhone(phoneResult.phone);
+    if (occupied && occupied.id !== current.id) {
+      throw new HttpError(409, '该手机号已绑定其他微信账号');
+    }
+    const updated = db.completeRegistration(current.id, nameResult.name, phoneResult.phone, nowIso());
+    if (!updated) throw new HttpError(409, '该手机号已绑定其他微信账号');
+    res.json({
+      ok: true,
+      user: publicUser(updated),
+      message:
+        updated.status === 'approved'
+          ? '信息已提交，账号已通过审批'
+          : '申请已提交，请等待管理员审批',
+    });
   })
 );
 
@@ -315,4 +402,5 @@ module.exports = {
   publicUser,
   publicConfig,
   parseCookies,
+  isUserRegistered,
 };

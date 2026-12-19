@@ -41,9 +41,34 @@ loadDotEnv(path.join(ROOT, '.env'));
 
 const port = Number(process.env.PORT) || 3000;
 const baseUrl = (process.env.BASE_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+
+// ---------- 微信登录：扫码（网站应用）与快捷登录（公众号网页授权）可同时配置 ----------
 const wechatAppId = (process.env.WECHAT_APPID || '').trim();
 const wechatSecret = (process.env.WECHAT_SECRET || '').trim();
-const wechatEnabled = Boolean(wechatAppId && wechatSecret);
+const wechatMode = (process.env.WECHAT_MODE || 'qr').trim().toLowerCase() === 'mp' ? 'mp' : 'qr';
+
+let qrAppId = wechatMode === 'qr' ? wechatAppId : '';
+let qrSecret = wechatMode === 'qr' ? wechatSecret : '';
+let mpAppId = wechatMode === 'mp' ? wechatAppId : '';
+let mpSecret = wechatMode === 'mp' ? wechatSecret : '';
+
+// 单独指定公众号 / 网站应用的凭据（覆盖上面的默认分配）
+const envMpAppId = (process.env.WECHAT_MP_APPID || '').trim();
+const envMpSecret = (process.env.WECHAT_MP_SECRET || '').trim();
+if (envMpAppId && envMpSecret) {
+  mpAppId = envMpAppId;
+  mpSecret = envMpSecret;
+}
+const envQrAppId = (process.env.WECHAT_QR_APPID || '').trim();
+const envQrSecret = (process.env.WECHAT_QR_SECRET || '').trim();
+if (envQrAppId && envQrSecret) {
+  qrAppId = envQrAppId;
+  qrSecret = envQrSecret;
+}
+
+const qrEnabled = Boolean(qrAppId && qrSecret);
+const mpEnabled = Boolean(mpAppId && mpSecret);
+const wechatEnabled = qrEnabled || mpEnabled;
 const devLogin = bool(process.env.DEV_LOGIN, !wechatEnabled);
 
 let adminOpenids = (process.env.ADMIN_OPENIDS || '')
@@ -75,9 +100,13 @@ const config = {
   trustProxy: bool(process.env.TRUST_PROXY, baseUrl.startsWith('https://')),
 
   wechatEnabled,
+  qrEnabled,
+  mpEnabled,
   wechatAppId,
   wechatSecret,
-  wechatMode: (process.env.WECHAT_MODE || 'qr').trim().toLowerCase() === 'mp' ? 'mp' : 'qr',
+  wechatMode,
+  wechatQr: { appId: qrAppId, secret: qrSecret },
+  wechatMp: { appId: mpAppId, secret: mpSecret },
   wechatRedirectUri:
     (process.env.WECHAT_REDIRECT_URI || '').trim() || `${baseUrl}/auth/wechat/callback`,
   wechatOpenBase: (process.env.WECHAT_OPEN_BASE || 'https://open.weixin.qq.com').replace(/\/+$/, ''),

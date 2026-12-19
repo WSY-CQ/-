@@ -47,6 +47,10 @@ async function startServer(env, port) {
       BASE_URL: `http://127.0.0.1:${port}`,
       WECHAT_APPID: '',
       WECHAT_SECRET: '',
+      WECHAT_MP_APPID: '',
+      WECHAT_MP_SECRET: '',
+      WECHAT_QR_APPID: '',
+      WECHAT_QR_SECRET: '',
       ADMIN_OPENIDS: '',
       DEV_LOGIN: '',
       WECHAT_MODE: '',
@@ -140,6 +144,12 @@ function makeClient(base) {
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
         body: JSON.stringify({ username }),
       }),
+    register: (realName, phone) =>
+      request('/api/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
+        body: JSON.stringify({ realName, phone }),
+      }),
     upload: (name, content, type = 'application/octet-stream', extraHeaders = {}) =>
       request('/api/files', {
         method: 'POST',
@@ -191,25 +201,37 @@ const alice = makeClient(base1);
 const admin = makeClient(base1);
 const bob = makeClient(base1);
 const carol = makeClient(base1);
+const dave = makeClient(base1);
 
 let aliceId = 0;
 let adminId = 0;
 let bobId = 0;
 let carolId = 0;
+let daveId = 0;
 let aliceFileA = null;
 let aliceFileB = null;
 let bobFile = null;
 
-await test('未登录：/ 重定向到 /login，/api/me 返回 401', async () => {
+await test('未登录：/ 与 /register 重定向到 /login，登录页展示微信扫码与快捷登录', async () => {
   const r1 = await anon.get('/');
   assert.equal(r1.status, 302);
   assert.equal(location(r1), '/login');
+  const r1b = await anon.get('/register');
+  assert.equal(r1b.status, 302);
+  assert.equal(location(r1b), '/login');
   const r2 = await anon.get('/api/me');
   assert.equal(r2.status, 401);
   const r3 = await anon.get('/login');
   assert.equal(r3.status, 200);
   const html = await r3.text();
+  assert.ok(html.includes('扫码登录'));
+  assert.ok(html.includes('快捷登录'));
   assert.ok(html.includes('微信扫码登录'));
+  assert.ok(html.includes('微信快捷登录'));
+  assert.ok(html.includes('/auth/wechat?mode=qr'));
+  assert.ok(html.includes('/auth/wechat?mode=mp'));
+  // 开发调试登录默认隐藏，只有 DEV_LOGIN 开启且带 ?dev=1 才显示
+  assert.ok(html.includes('id="devBox" class="hidden"'));
   const r4 = await anon.get('/api/files');
   assert.equal(r4.status, 401);
 });
@@ -219,7 +241,19 @@ await test('/api/auth/config 公开返回登录配置', async () => {
   assert.equal(res.status, 200);
   assert.equal(data.devLogin, true);
   assert.equal(data.wechatEnabled, false);
+  assert.equal(data.wechatQrEnabled, false);
+  assert.equal(data.wechatMpEnabled, false);
   assert.equal(data.maxFileSizeMB, 1);
+});
+
+await test('未配置微信登录参数时，发起微信登录会回到登录页并提示', async () => {
+  const r1 = await anon.get('/auth/wechat');
+  assert.equal(r1.status, 302);
+  assert.ok(location(r1).startsWith('/login?error='));
+  assert.match(decodeURIComponent(location(r1).split('error=')[1]), /尚未配置微信登录参数/);
+  const r2 = await anon.get('/auth/wechat?mode=mp');
+  assert.equal(r2.status, 302);
+  assert.match(decodeURIComponent(location(r2).split('error=')[1]), /尚未配置微信登录参数/);
 });
 
 await test('写接口缺少 X-Requested-With 时返回 403（CSRF 防护）', async () => {
@@ -231,14 +265,32 @@ await test('写接口缺少 X-Requested-With 时返回 403（CSRF 防护）', as
   assert.equal(res.status, 403);
 });
 
-await test('新用户 alice 登录后为待审批状态，文件接口全部 403', async () => {
+await test('新用户 alice 登录后未绑定账号：跳转注册页，文件接口全部 403', async () => {
   const res = await alice.devLogin('alice');
   assert.equal(res.status, 200);
+  const loginBody = await res.json();
+  assert.equal(loginBody.user.registered, false);
+  assert.equal(loginBody.user.status, 'pending');
   assert.equal(alice.cookies.has('sid'), true);
-  const { data } = await alice.json('/api/me');
-  assert.equal(data.user.status, 'pending');
-  assert.equal(data.user.isAdmin, false);
-  aliceId = data.user.id;
+  const me = await alice.json('/api/me');
+  assert.equal(me.data.user.status, 'pending');
+  assert.equal(me.data.user.registered, false);
+  assert.equal(me.data.user.realName, '');
+  assert.equal(me.data.user.isAdmin, false);
+  aliceId = me.data.user.id;
+
+  const home = await alice.get('/');
+  assert.equal(home.status, 302);
+  assert.equal(location(home), '/register');
+  const regPage = await alice.get('/register');
+  assert.equal(regPage.status, 200);
+  const html = await regPage.text();
+  assert.ok(html.includes('绑定账号'));
+  assert.ok(html.includes('realNameInput'));
+  assert.ok(html.includes('phoneInput'));
+  const loginPage = await alice.get('/login');
+  assert.equal(loginPage.status, 302);
+  assert.equal(location(loginPage), '/register');
 
   const list = await alice.json('/api/files');
   assert.equal(list.res.status, 403);
@@ -251,6 +303,60 @@ await test('新用户 alice 登录后为待审批状态，文件接口全部 403
   assert.equal(ad.res.status, 403);
 });
 
+await test('注册绑定校验：非法姓名 / 手机号 400、提交后待审批、重复提交 409、手机号唯一', async () => {
+  const noCsrf = await alice.request('/api/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ realName: '张三', phone: '13800000001' }),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  for (const name of ['', '   ', '张三123', '<script>', 'x'.repeat(31)]) {
+    const r = await alice.register(name, '13800000001');
+    assert.equal(r.status, 400, '应拒绝姓名: ' + JSON.stringify(name));
+  }
+  for (const phone of ['', '12345', '12800000001', '1380000000', '138000000011', 'abcdefghijk', '1380000000a']) {
+    const r = await alice.register('张三', phone);
+    assert.equal(r.status, 400, '应拒绝手机号: ' + JSON.stringify(phone));
+  }
+  const anonReg = await anon.register('张三', '13800000001');
+  assert.equal(anonReg.status, 401);
+
+  // 合法姓名 + 手机号（允许带空格、+86 与短横线，服务端自动规范化）
+  const ok = await alice.register('  张三  ', '+86 138-0000-0001');
+  assert.equal(ok.status, 200);
+  const okBody = await ok.json();
+  assert.equal(okBody.user.realName, '张三');
+  assert.equal(okBody.user.phone, '13800000001');
+  assert.equal(okBody.user.registered, true);
+  assert.equal(okBody.user.status, 'pending');
+  assert.match(okBody.message, /等待管理员审批/);
+
+  const me = await alice.json('/api/me');
+  assert.equal(me.data.user.registered, true);
+  assert.equal(me.data.user.status, 'pending');
+
+  // 已绑定后不能重复提交；/register 跳回首页（待审批展示门禁页）
+  const again = await alice.register('张三', '13800000002');
+  assert.equal(again.status, 409);
+  const reg = await alice.get('/register');
+  assert.equal(reg.status, 302);
+  assert.equal(location(reg), '/');
+  const home = await alice.get('/');
+  assert.equal(home.status, 200);
+  assert.ok((await home.text()).includes('viewGate'));
+
+  // 另一个微信账号使用相同手机号绑定 → 409；未完成绑定时不是有效注册用户
+  const daveLogin = await dave.devLogin('dave');
+  assert.equal(daveLogin.status, 200);
+  const daveMe = await dave.json('/api/me');
+  assert.equal(daveMe.data.user.registered, false);
+  daveId = daveMe.data.user.id;
+  const dup = await dave.register('戴夫', '13800000001');
+  assert.equal(dup.status, 409);
+  assert.match((await dup.json()).error, /该手机号已绑定其他微信账号/);
+});
+
 await test('非法用户名不能登录', async () => {
   const res = await makeClient(base1).devLogin('<script>');
   assert.equal(res.status, 400);
@@ -258,26 +364,63 @@ await test('非法用户名不能登录', async () => {
   assert.equal(res2.status, 400);
 });
 
-await test('admin 默认成为管理员，能看到 alice 的待审批申请', async () => {
+await test('admin 默认成为管理员，但同样需先绑定姓名和手机号', async () => {
   const res = await admin.devLogin('admin');
   assert.equal(res.status, 200);
+  const loginBody = await res.json();
+  assert.equal(loginBody.user.status, 'approved');
+  assert.equal(loginBody.user.isAdmin, true);
+  assert.equal(loginBody.user.registered, false);
+
+  const beforeBind = await admin.get('/');
+  assert.equal(beforeBind.status, 302);
+  assert.equal(location(beforeBind), '/register');
+  const me0 = await admin.json('/api/me');
+  adminId = me0.data.user.id;
+
+  // 未绑定的 dave 不出现在审批列表，也不能被直接审批通过
+  const allBefore = await admin.json('/api/admin/users?status=all');
+  assert.equal(allBefore.data.users.length, 1);
+  assert.equal(allBefore.data.users[0].nickname, 'alice');
+  const approveUnreg = await admin.adminSetStatus(daveId, 'approved');
+  assert.equal(approveUnreg.status, 409);
+  assert.match((await approveUnreg.json()).error, /尚未提交姓名和手机号/);
+
+  const reg = await admin.register('管理员', '13800000000');
+  assert.equal(reg.status, 200);
+  const regBody = await reg.json();
+  assert.equal(regBody.user.registered, true);
+  assert.equal(regBody.user.status, 'approved');
+
   const { data } = await admin.json('/api/me');
   assert.equal(data.user.status, 'approved');
   assert.equal(data.user.isAdmin, true);
+  assert.equal(data.user.registered, true);
+  assert.equal(data.user.realName, '管理员');
   assert.equal(data.user.pendingCount, 1);
-  adminId = data.user.id;
 
   const users = await admin.json('/api/admin/users?status=pending');
   assert.equal(users.res.status, 200);
   assert.equal(users.data.users.length, 1);
   assert.equal(users.data.users[0].nickname, 'alice');
+  assert.equal(users.data.users[0].realName, '张三');
+  assert.equal(users.data.users[0].phone, '13800000001');
+  assert.equal(users.data.users[0].registered, true);
   assert.equal(users.data.users[0].fileCount, 0);
 
   const all = await admin.json('/api/admin/users?status=all');
   assert.equal(all.data.users.length, 2);
+  assert.equal(all.data.users.some((u) => u.id === daveId), false);
   const overview = await admin.json('/api/admin/overview');
   assert.equal(overview.data.overview.pending, 1);
   assert.equal(overview.data.overview.approved, 1);
+  assert.equal(overview.data.overview.totalUsers, 2);
+
+  // 按姓名 / 手机号也能搜索
+  const byName = await admin.json('/api/admin/users?status=all&q=' + encodeURIComponent('张三'));
+  assert.equal(byName.data.users.length, 1);
+  const byPhone = await admin.json('/api/admin/users?status=all&q=13800000001');
+  assert.equal(byPhone.data.users.length, 1);
 });
 
 await test('管理员不能修改自己或管理员账号状态', async () => {
@@ -342,8 +485,20 @@ await test('bob 看不到也下载/删除不了 alice 的文件', async () => {
   const me = await bob.json('/api/me');
   bobId = me.data.user.id;
   assert.equal(me.data.user.status, 'pending');
+  assert.equal(me.data.user.registered, false);
 
-  await admin.adminSetStatus(bobId, 'approved');
+  // bob 需先绑定姓名与手机号，再由管理员审批通过
+  const reg = await bob.register('李四', '13800000002');
+  assert.equal(reg.status, 200);
+  const regBody = await reg.json();
+  assert.equal(regBody.user.registered, true);
+  assert.equal(regBody.user.realName, '李四');
+  assert.equal(regBody.user.phone, '13800000002');
+  const pending = await admin.json('/api/me');
+  assert.equal(pending.data.user.pendingCount, 1);
+
+  const approved = await admin.adminSetStatus(bobId, 'approved');
+  assert.equal(approved.status, 200);
   const me2 = await bob.json('/api/me');
   assert.equal(me2.data.user.status, 'approved');
 
@@ -479,10 +634,15 @@ await test('被拒绝的用户无法使用；被停用的用户立即失效，�
   await carol.devLogin('carol');
   const me = await carol.json('/api/me');
   carolId = me.data.user.id;
+  assert.equal(me.data.user.registered, false);
+  const regCarol = await carol.register('卡罗尔', '13800000003');
+  assert.equal(regCarol.status, 200);
+  assert.equal((await regCarol.json()).user.registered, true);
   const r = await admin.adminSetStatus(carolId, 'rejected');
   assert.equal(r.status, 200);
   const me2 = await carol.json('/api/me');
   assert.equal(me2.data.user.status, 'rejected');
+  assert.equal(me2.data.user.realName, '卡罗尔');
   const f = await carol.json('/api/files');
   assert.equal(f.res.status, 403);
   assert.equal(f.data.code, 'rejected');
@@ -532,6 +692,25 @@ await test('页面访问控制：待审批只看到门禁页，普通用户访�
 
   const anonLogin = await anon.get('/login');
   assert.equal(anonLogin.status, 200);
+
+  // 已绑定用户访问 /login 会回到首页
+  const aliceLogin = await alice.get('/login');
+  assert.equal(aliceLogin.status, 302);
+  assert.equal(location(aliceLogin), '/');
+
+  // 未绑定用户（dave）访问任何页面都进入 /register（/register 本身可打开）
+  const daveHome = await dave.get('/');
+  assert.equal(daveHome.status, 302);
+  assert.equal(location(daveHome), '/register');
+  const daveAdmin = await dave.get('/admin');
+  assert.equal(daveAdmin.status, 302);
+  assert.equal(location(daveAdmin), '/register');
+  const daveLogin = await dave.get('/login');
+  assert.equal(daveLogin.status, 302);
+  assert.equal(location(daveLogin), '/register');
+  const daveReg = await dave.get('/register');
+  assert.equal(daveReg.status, 200);
+  assert.ok((await daveReg.text()).includes('registerForm'));
 });
 
 /* ------------------------------ 文件夹与多类型上传 ------------------------------ */
@@ -755,21 +934,29 @@ await test('退出登录后会话立即失效', async () => {
 
 /* ============================== 场景二：微信 OAuth 模拟 ============================== */
 
-console.log('\n场景二：微信登录流程（模拟微信开放平台）');
+console.log('\n场景二：微信登录流程（扫码登录 + 快捷登录，模拟微信开放平台 / 公众号）');
 
-// 模拟微信服务器
+// 模拟微信服务器：同时接受网站应用（扫码）与公众号（快捷登录）两套凭据
 const mockWechat = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1');
   if (u.pathname === '/sns/oauth2/access_token') {
-    if (u.searchParams.get('appid') !== 'wx_test_appid' || u.searchParams.get('secret') !== 'wx_test_secret') {
+    const appid = u.searchParams.get('appid');
+    const secret = u.searchParams.get('secret');
+    const validQr = appid === 'wx_test_appid' && secret === 'wx_test_secret';
+    const validMp = appid === 'wx_mp_appid' && secret === 'wx_mp_secret';
+    if (!validQr && !validMp) {
       return jsonResponse(res, { errcode: 40013, errmsg: 'invalid appid or secret' });
     }
+    const scope = validMp ? 'snsapi_userinfo' : 'snsapi_login';
     const code = u.searchParams.get('code');
     if (code === 'code_user') {
-      return jsonResponse(res, { access_token: 'tok_user', expires_in: 7200, openid: 'wx_openid_user', scope: 'snsapi_login' });
+      return jsonResponse(res, { access_token: 'tok_user', expires_in: 7200, openid: 'wx_openid_user', scope });
     }
     if (code === 'code_admin') {
-      return jsonResponse(res, { access_token: 'tok_admin', expires_in: 7200, openid: 'wx_openid_admin', scope: 'snsapi_login' });
+      return jsonResponse(res, { access_token: 'tok_admin', expires_in: 7200, openid: 'wx_openid_admin', scope });
+    }
+    if (code === 'code_mp_new') {
+      return jsonResponse(res, { access_token: 'tok_mp_new', expires_in: 7200, openid: 'wx_openid_mp_new', scope });
     }
     return jsonResponse(res, { errcode: 40029, errmsg: 'invalid code' });
   }
@@ -784,7 +971,20 @@ const mockWechat = http.createServer((req, res) => {
       });
     }
     if (tok === 'tok_admin') {
-      return jsonResponse(res, { openid: 'wx_openid_admin', nickname: '微信管理员', headimgurl: '', unionid: 'union_admin' });
+      return jsonResponse(res, {
+        openid: 'wx_openid_admin',
+        nickname: '微信管理员',
+        headimgurl: '',
+        unionid: 'union_admin',
+      });
+    }
+    if (tok === 'tok_mp_new') {
+      return jsonResponse(res, {
+        openid: 'wx_openid_mp_new',
+        nickname: '快捷新用户',
+        headimgurl: '',
+        unionid: 'union_mp_new',
+      });
     }
     return jsonResponse(res, { errcode: 40001, errmsg: 'invalid token' });
   }
@@ -803,6 +1003,9 @@ const srv2 = await startServer(
     MAX_FILE_SIZE_MB: '5',
     WECHAT_APPID: 'wx_test_appid',
     WECHAT_SECRET: 'wx_test_secret',
+    WECHAT_MODE: 'qr',
+    WECHAT_MP_APPID: 'wx_mp_appid',
+    WECHAT_MP_SECRET: 'wx_mp_secret',
     WECHAT_OPEN_BASE: mockBase,
     WECHAT_API_BASE: mockBase,
     ADMIN_OPENIDS: 'wx_openid_admin',
@@ -816,8 +1019,8 @@ function wxClient() {
   return makeClient(base2);
 }
 
-async function startWechatLogin(client) {
-  const res = await client.get('/auth/wechat');
+async function startWechatLogin(client, mode) {
+  const res = await client.get('/auth/wechat' + (mode ? '?mode=' + encodeURIComponent(mode) : ''));
   assert.equal(res.status, 302);
   const loc = location(res);
   const url = new URL(loc);
@@ -831,10 +1034,12 @@ async function wechatCallback(client, code, state) {
   return client.get('/auth/wechat/callback?' + qs.toString());
 }
 
-await test('配置微信后：公开配置显示微信登录、开发登录关闭', async () => {
+await test('配置微信后：公开配置显示扫码与快捷登录、开发调试登录关闭', async () => {
   const c = wxClient();
   const { data } = await c.json('/api/auth/config');
   assert.equal(data.wechatEnabled, true);
+  assert.equal(data.wechatQrEnabled, true);
+  assert.equal(data.wechatMpEnabled, true);
   assert.equal(data.devLogin, false);
   const dev = await c.devLogin('admin');
   assert.equal(dev.status, 403);
@@ -842,11 +1047,17 @@ await test('配置微信后：公开配置显示微信登录、开发登录关�
   const home = await c.get('/');
   assert.equal(home.status, 302);
   assert.equal(location(home), '/login');
+
+  const loginHtml = await (await c.get('/login')).text();
+  assert.ok(loginHtml.includes('扫码登录'));
+  assert.ok(loginHtml.includes('快捷登录'));
+  assert.ok(loginHtml.includes('微信扫码登录'));
+  assert.ok(loginHtml.includes('微信快捷登录'));
 });
 
-await test('发起微信登录：跳转到微信扫码页并带上正确参数与 state', async () => {
+await test('发起微信扫码登录：跳转 qrconnect 并带上正确参数与 state', async () => {
   const c = wxClient();
-  const { url, state } = await startWechatLogin(c);
+  const { url, state } = await startWechatLogin(c, 'qr');
   assert.equal(url.origin + url.pathname, mockBase + '/connect/qrconnect');
   assert.equal(url.searchParams.get('appid'), 'wx_test_appid');
   assert.equal(url.searchParams.get('response_type'), 'code');
@@ -854,6 +1065,26 @@ await test('发起微信登录：跳转到微信扫码页并带上正确参数�
   assert.equal(url.searchParams.get('redirect_uri'), `${base2}/auth/wechat/callback`);
   assert.match(state, /^[a-f0-9]{32}$/);
   assert.equal(c.cookies.get('oauth_state'), state);
+  assert.equal(c.cookies.get('oauth_mode'), 'qr');
+  assert.equal(url.hash, '#wechat_redirect');
+
+  // 不指定 mode 时默认进入扫码登录
+  const d = wxClient();
+  const def = await startWechatLogin(d);
+  assert.equal(def.url.origin + def.url.pathname, mockBase + '/connect/qrconnect');
+});
+
+await test('发起微信快捷登录：跳转公众号网页授权，参数与 state 正确', async () => {
+  const c = wxClient();
+  const { url, state } = await startWechatLogin(c, 'mp');
+  assert.equal(url.origin + url.pathname, mockBase + '/connect/oauth2/authorize');
+  assert.equal(url.searchParams.get('appid'), 'wx_mp_appid');
+  assert.equal(url.searchParams.get('response_type'), 'code');
+  assert.equal(url.searchParams.get('scope'), 'snsapi_userinfo');
+  assert.equal(url.searchParams.get('redirect_uri'), `${base2}/auth/wechat/callback`);
+  assert.match(state, /^[a-f0-9]{32}$/);
+  assert.equal(c.cookies.get('oauth_state'), state);
+  assert.equal(c.cookies.get('oauth_mode'), 'mp');
   assert.equal(url.hash, '#wechat_redirect');
 });
 
@@ -862,13 +1093,16 @@ await test('回调缺少 state cookie 或 state 不匹配时被拒绝', async ()
   const noCookie = await wechatCallback(c1, 'code_user', 'a'.repeat(32));
   assert.equal(noCookie.status, 302);
   assert.ok(location(noCookie).startsWith('/login?error='));
+  assert.equal(c1.cookies.has('sid'), false);
 
   const c2 = wxClient();
-  const { state } = await startWechatLogin(c2);
+  const { state } = await startWechatLogin(c2, 'qr');
   const wrongState = await wechatCallback(c2, 'code_user', state.replace(/^./, state[0] === 'a' ? 'b' : 'a'));
   assert.equal(wrongState.status, 302);
   assert.ok(location(wrongState).startsWith('/login?error='));
   assert.equal(c2.cookies.has('sid'), false);
+  assert.equal(c2.cookies.has('oauth_state'), false);
+  assert.equal(c2.cookies.has('oauth_mode'), false);
 
   // state cookie 被清除，不能重复使用
   const replay = await wechatCallback(c2, 'code_user', state);
@@ -877,7 +1111,7 @@ await test('回调缺少 state cookie 或 state 不匹配时被拒绝', async ()
 
 await test('微信返回无效 code 时登录失败并回到登录页提示', async () => {
   const c = wxClient();
-  const { state } = await startWechatLogin(c);
+  const { state } = await startWechatLogin(c, 'qr');
   const res = await wechatCallback(c, 'code_invalid', state);
   assert.equal(res.status, 302);
   const loc = location(res);
@@ -889,48 +1123,124 @@ await test('微信返回无效 code 时登录失败并回到登录页提示', as
 
 let wxUserId = 0;
 
-await test('微信用户首次登录：注册为待审批，资料正确（头像升级为 https）', async () => {
+await test('微信用户首次登录：未绑定账号跳转注册页，填写姓名手机号后进入待审批', async () => {
   const c = wxClient();
-  const { state } = await startWechatLogin(c);
+  const { state } = await startWechatLogin(c, 'qr');
   const res = await wechatCallback(c, 'code_user', state);
   assert.equal(res.status, 302);
-  assert.equal(location(res), '/');
+  assert.equal(location(res), '/register');
   assert.equal(c.cookies.has('sid'), true);
+  assert.equal(c.cookies.has('oauth_state'), false);
+  assert.equal(c.cookies.has('oauth_mode'), false);
 
   const { data } = await c.json('/api/me');
   assert.equal(data.user.nickname, '微信测试用户');
   assert.equal(data.user.avatar, 'https://thirdwx.qlogo.cn/mmopen/mock/132');
   assert.equal(data.user.status, 'pending');
   assert.equal(data.user.isAdmin, false);
+  assert.equal(data.user.registered, false);
+  assert.equal(data.user.realName, '');
+  assert.equal(data.user.phone, '');
   wxUserId = data.user.id;
+
+  const files = await c.json('/api/files');
+  assert.equal(files.res.status, 403);
+  assert.equal(files.data.code, 'pending');
+
+  const home = await c.get('/');
+  assert.equal(home.status, 302);
+  assert.equal(location(home), '/register');
+  const regPage = await c.get('/register');
+  assert.equal(regPage.status, 200);
+  assert.ok((await regPage.text()).includes('绑定账号'));
+
+  // 姓名 / 手机号校验
+  assert.equal((await c.register('', '13900000001')).status, 400);
+  assert.equal((await c.register('王小明', '12345')).status, 400);
+
+  const reg = await c.register('王小明', '13900000001');
+  assert.equal(reg.status, 200);
+  const regBody = await reg.json();
+  assert.equal(regBody.user.registered, true);
+  assert.equal(regBody.user.realName, '王小明');
+  assert.equal(regBody.user.phone, '13900000001');
+  assert.equal(regBody.user.status, 'pending');
+  assert.match(regBody.message, /等待管理员审批/);
+  assert.equal(regBody.user.avatar, 'https://thirdwx.qlogo.cn/mmopen/mock/132');
+
+  const me2 = await c.json('/api/me');
+  assert.equal(me2.data.user.registered, true);
+  assert.equal(me2.data.user.status, 'pending');
+  const regAgain = await c.register('王小明', '13900000002');
+  assert.equal(regAgain.status, 409);
+});
+
+await test('快捷登录新用户首次登录同样跳转注册页；已绑定后快捷登录与扫码识别为同一账号', async () => {
+  // 全新用户使用快捷登录（公众号网页授权）→ 首次进入注册页
+  const n = wxClient();
+  const nl = await startWechatLogin(n, 'mp');
+  const nres = await wechatCallback(n, 'code_mp_new', nl.state);
+  assert.equal(nres.status, 302);
+  assert.equal(location(nres), '/register');
+  const nme = await n.json('/api/me');
+  assert.equal(nme.data.user.nickname, '快捷新用户');
+  assert.equal(nme.data.user.registered, false);
+  assert.equal(nme.data.user.status, 'pending');
+
+  // 已绑定但待审批的微信测试用户，改用快捷登录 → 识别为同一 openid，直接回首页门禁页
+  const c = wxClient();
+  const { state } = await startWechatLogin(c, 'mp');
+  const res = await wechatCallback(c, 'code_user', state);
+  assert.equal(res.status, 302);
+  assert.equal(location(res), '/');
+  const me = await c.json('/api/me');
+  assert.equal(me.data.user.id, wxUserId);
+  assert.equal(me.data.user.registered, true);
+  assert.equal(me.data.user.status, 'pending');
 
   const files = await c.json('/api/files');
   assert.equal(files.res.status, 403);
   assert.equal(files.data.code, 'pending');
 });
 
-await test('ADMIN_OPENIDS 中的微信账号自动成为管理员并审批通过用户', async () => {
+await test('ADMIN_OPENIDS 中的微信账号自动成为管理员：先绑定姓名手机号，再审批通过用户', async () => {
   const c = wxClient();
-  const { state } = await startWechatLogin(c);
-  const res = await wechatCallback(c, 'code_admin', state);
-  assert.equal(location(res), '/');
-  const { data } = await c.json('/api/me');
-  assert.equal(data.user.nickname, '微信管理员');
-  assert.equal(data.user.status, 'approved');
-  assert.equal(data.user.isAdmin, true);
-  assert.equal(data.user.pendingCount, 1);
+  const login = await startWechatLogin(c, 'qr');
+  const res = await wechatCallback(c, 'code_admin', login.state);
+  assert.equal(res.status, 302);
+  assert.equal(location(res), '/register'); // 首次登录未绑定
+  assert.equal(c.cookies.has('sid'), true);
+
+  let me = (await c.json('/api/me')).data;
+  assert.equal(me.user.nickname, '微信管理员');
+  assert.equal(me.user.status, 'approved');
+  assert.equal(me.user.isAdmin, true);
+  assert.equal(me.user.registered, false);
+  assert.equal(me.user.pendingCount, 1); // 微信测试用户已绑定，待审批
+
+  const reg = await c.register('微信管理员', '13900000000');
+  assert.equal(reg.status, 200);
+  const regBody = await reg.json();
+  assert.equal(regBody.user.registered, true);
+  assert.equal(regBody.user.status, 'approved');
+  me = (await c.json('/api/me')).data;
+  assert.equal(me.user.registered, true);
+  assert.equal(me.user.pendingCount, 1);
 
   const approve = await c.adminSetStatus(wxUserId, 'approved');
   assert.equal(approve.status, 200);
 
+  // 已审批用户通过快捷登录直接进入首页
   const user = wxClient();
-  const login = await startWechatLogin(user);
-  const cb = await wechatCallback(user, 'code_user', login.state);
+  const ulogin = await startWechatLogin(user, 'mp');
+  const cb = await wechatCallback(user, 'code_user', ulogin.state);
   assert.equal(location(cb), '/');
-  const me = await user.json('/api/me');
-  assert.equal(me.data.user.status, 'approved');
-  // 再次登录复用同一个账号（openid 唯一），不会重复注册
-  assert.equal(me.data.user.id, wxUserId);
+  const ume = await user.json('/api/me');
+  assert.equal(ume.data.user.status, 'approved');
+  assert.equal(ume.data.user.id, wxUserId);
+  assert.equal(ume.data.user.realName, '王小明');
+  assert.equal(ume.data.user.phone, '13900000001');
+  assert.equal(ume.data.user.avatar, 'https://thirdwx.qlogo.cn/mmopen/mock/132');
 
   const up = await user.upload('微信上传.txt', Buffer.from('来自微信用户'));
   assert.equal(up.status, 201);
@@ -944,6 +1254,15 @@ await test('ADMIN_OPENIDS 中的微信账号自动成为管理员并审批通过
   assert.equal(adminFiles.data.count, 0);
   const adminDl = await c.get(`/api/files/${file.id}/download`);
   assert.equal(adminDl.status, 404);
+
+  // 审批面板：仅列出已提交姓名与手机号的绑定用户（未绑定的「快捷新用户」不会出现）
+  const pendingList = await c.json('/api/admin/users?status=pending');
+  assert.equal(pendingList.data.users.length, 0);
+  const all = await c.json('/api/admin/users?status=all');
+  assert.equal(all.data.users.length, 2);
+  const listed = all.data.users.find((u) => u.id === wxUserId);
+  assert.equal(listed.realName, '王小明');
+  assert.equal(listed.phone, '13900000001');
 
   const overview = await c.json('/api/admin/overview');
   assert.equal(overview.data.overview.totalUsers, 2);

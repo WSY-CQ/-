@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>绑定账号 · 文件云盘</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body class="login-body">
+    <main class="login-wrap">
+      <section class="login-card register-card">
+        <div class="brand brand-lg">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+              <path d="M12 10.5v6m0-6-2.4 2.4M12 10.5l2.4 2.4" />
+            </svg>
+          </span>
+          <div>
+            <h1 id="siteName">文件云盘</h1>
+            <p class="brand-sub">安全上传 · 个人空间 · 审批使用</p>
+          </div>
+        </div>
+
+        <div id="alert" class="alert hidden" role="alert"></div>
+        <div id="loadingBox" class="login-loading">正在加载账号信息…</div>
+
+        <form id="registerForm" class="register-form hidden" autocomplete="off" novalidate>
+          <div class="register-wx">
+            <span class="avatar" id="wxAvatar" aria-hidden="true"></span>
+            <div class="register-wx-text">
+              <span class="register-wx-label">已通过微信登录</span>
+              <strong id="wxName">微信用户</strong>
+            </div>
+          </div>
+
+          <div class="register-intro">
+            <h2>绑定账号</h2>
+            <p>首次使用微信登录，请填写姓名和手机号完成注册；提交后需等待管理员审批，审批通过即可正常使用。</p>
+          </div>
+
+          <label class="field-label" for="realNameInput">姓名</label>
+          <input
+            class="input"
+            id="realNameInput"
+            name="realName"
+            type="text"
+            maxlength="30"
+            placeholder="请输入真实姓名"
+            autocomplete="name"
+            required
+          />
+          <p class="field-error hidden" id="realNameError"></p>
+
+          <label class="field-label" for="phoneInput">手机号</label>
+          <input
+            class="input"
+            id="phoneInput"
+            name="phone"
+            type="tel"
+            inputmode="numeric"
+            maxlength="11"
+            placeholder="请输入 11 位手机号"
+            autocomplete="tel"
+            required
+          />
+          <p class="field-error hidden" id="phoneError"></p>
+
+          <button class="btn btn-primary btn-block btn-lg register-submit" id="registerSubmit" type="submit">
+            提交注册申请
+          </button>
+          <p class="hint register-note">提交后由管理员审批，审批通过后即可上传、下载和管理自己的文件；每个账号只能查看自己上传的文件。</p>
+          <div class="register-foot">
+            <button class="link-btn" id="registerLogout" type="button">不是我的微信？退出登录</button>
+          </div>
+        </form>
+      </section>
+      <p class="login-foot">仅限授权人员使用 · 每个账号只能查看自己上传的文件</p>
+    </main>
+
+    <dialog id="waitDialog" class="dialog wait-dialog" aria-labelledby="waitTitle">
+      <div class="dialog-body wait-body">
+        <div class="gate-icon pending wait-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3.2 2" />
+          </svg>
+        </div>
+        <h3 id="waitTitle">申请已提交，等待审批</h3>
+        <p id="waitText">你的注册信息已提交，管理员审批通过后即可正常使用文件云盘。</p>
+        <div class="wait-summary" id="waitSummary"></div>
+      </div>
+      <div class="dialog-actions wait-actions">
+        <button class="btn btn-primary btn-block" id="waitOk" type="button">我知道了，查看审批状态</button>
+      </div>
+    </dialog>
+
+    <script src="/js/register.js"></script>
+  </body>
+</html>

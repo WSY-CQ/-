@@ -14,6 +14,20 @@ db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA busy_timeout = 5000;');
 
+// 兼容旧库：早期 users 表没有姓名 / 手机号 / 注册时间列，先补列，再执行建表脚本里的唯一索引
+if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()) {
+  const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!userColumns.includes('real_name')) {
+    db.exec("ALTER TABLE users ADD COLUMN real_name TEXT NOT NULL DEFAULT '';");
+  }
+  if (!userColumns.includes('phone')) {
+    db.exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT '';");
+  }
+  if (!userColumns.includes('registered_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN registered_at TEXT;');
+  }
+}
+
 // 建表脚本统一放在 SQL/schema.sql，启动时自动执行（幂等）
 db.exec(fs.readFileSync(path.join(config.root, 'SQL', 'schema.sql'), 'utf8'));
 
@@ -27,6 +41,10 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_files_folder ON files(user_id, folder_id
 const stmt = {
   userByOpenid: db.prepare('SELECT * FROM users WHERE openid = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+  userByPhone: db.prepare("SELECT * FROM users WHERE phone = ? AND phone <> ''"),
+  completeRegistration: db.prepare(
+    'UPDATE users SET real_name = ?, phone = ?, registered_at = ? WHERE id = ?'
+  ),
   insertUser: db.prepare(
     `INSERT INTO users (openid, unionid, nickname, avatar, status, is_admin, created_at, last_login_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -86,9 +104,12 @@ const stmt = {
   moveFileForUser: db.prepare('UPDATE files SET folder_id = ? WHERE id = ? AND user_id = ?'),
   deleteFileForUser: db.prepare('DELETE FROM files WHERE id = ? AND user_id = ?'),
 
-  countByStatus: db.prepare('SELECT COUNT(*) AS c FROM users WHERE status = ?'),
+  countByStatus: db.prepare(
+    `SELECT COUNT(*) AS c FROM users
+     WHERE status = ? AND real_name <> '' AND phone <> ''`
+  ),
   totals: db.prepare(
-    `SELECT (SELECT COUNT(*) FROM users) AS users,
+    `SELECT (SELECT COUNT(*) FROM users WHERE real_name <> '' AND phone <> '') AS users,
             (SELECT COUNT(*) FROM files) AS files,
             (SELECT COALESCE(SUM(size), 0) FROM files) AS bytes`
   ),
@@ -140,6 +161,21 @@ function getUserByOpenid(openid) {
   return stmt.userByOpenid.get(openid);
 }
 
+function getUserByPhone(phone) {
+  return stmt.userByPhone.get(phone);
+}
+
+/** 提交注册信息（姓名 + 手机号）；手机号已被其他账号绑定时返回 null */
+function completeRegistration(id, realName, phone, registeredAt) {
+  try {
+    stmt.completeRegistration.run(realName, phone, registeredAt, id);
+    return stmt.userById.get(id);
+  } catch (err) {
+    if (/UNIQUE constraint failed/i.test(String(err && err.message))) return null;
+    throw err;
+  }
+}
+
 function setUserStatus(id, status, reviewerId) {
   stmt.setUserStatus.run(status, nowIso(), reviewerId, id);
 }
@@ -169,7 +205,7 @@ function overview() {
 
 /** 管理员用户列表：带状态/关键字筛选，附带每人文件数量与占用（不暴露文件内容） */
 function adminListUsers(status, q) {
-  const where = [];
+  const where = ["u.real_name <> ''", "u.phone <> ''"];
   const params = [];
   if (['pending', 'approved', 'rejected', 'disabled'].includes(status)) {
     where.push('u.status = ?');
@@ -177,16 +213,19 @@ function adminListUsers(status, q) {
   }
   if (q) {
     const like = `%${escapeLike(q)}%`;
-    where.push("(u.nickname LIKE ? ESCAPE '\\' OR u.openid LIKE ? ESCAPE '\\')");
-    params.push(like, like);
+    where.push(
+      "(u.nickname LIKE ? ESCAPE '\\' OR u.openid LIKE ? ESCAPE '\\' " +
+        "OR u.real_name LIKE ? ESCAPE '\\' OR u.phone LIKE ? ESCAPE '\\')"
+    );
+    params.push(like, like, like, like);
   }
   const sql = `
     SELECT u.id, u.openid, u.unionid, u.nickname, u.avatar, u.status, u.is_admin,
-           u.created_at, u.last_login_at, u.reviewed_at,
+           u.real_name, u.phone, u.created_at, u.registered_at, u.last_login_at, u.reviewed_at,
            (SELECT COUNT(*) FROM files f WHERE f.user_id = u.id) AS file_count,
            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.user_id = u.id) AS file_bytes
     FROM users u
-    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    WHERE ${where.join(' AND ')}
     ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 WHEN 'disabled' THEN 2 ELSE 3 END,
              u.last_login_at DESC, u.id DESC
     LIMIT 500`;
@@ -294,6 +333,8 @@ module.exports = {
   loginOrRegister,
   getUserById,
   getUserByOpenid,
+  getUserByPhone,
+  completeRegistration,
   setUserStatus,
   setUserAdmin,
   countUsersByStatus,

@@ -302,6 +302,7 @@
 
   function route() {
     var u = state.me;
+    if (!u.registered) return (window.location.href = '/register');
     var isAdmin = u.isAdmin && u.status === 'approved';
     if (u.status !== 'approved') return showView('gate');
     if (window.location.pathname === '/admin' && isAdmin) return showView('admin');
@@ -315,7 +316,7 @@
       cls: 'pending',
       icon: ICON.clock,
       title: '账号审核中',
-      desc: '你的账号已提交给管理员审批。审批通过后即可上传、下载和管理自己的文件。',
+      desc: '你的注册信息已提交，正在等待管理员审批。审批通过后即可上传、下载和管理自己的文件。',
     },
     rejected: {
       cls: 'rejected',
@@ -1073,7 +1074,14 @@
   function userCardHtml(u) {
     var badge = '<span class="badge badge-' + u.status + '">' + (STATUS_TEXT[u.status] || u.status) + '</span>';
     var adminBadge = u.isAdmin ? '<span class="badge badge-admin">管理员</span>' : '';
-    var meta = '注册于 ' + fmtTime(u.createdAt);
+    var identity = u.registered
+      ? '<div class="user-identity">姓名：<strong>' +
+        esc(u.realName) +
+        '</strong><span class="identity-sep">·</span>手机号：<strong>' +
+        esc(u.phone) +
+        '</strong></div>'
+      : '<div class="user-identity muted">尚未提交注册信息</div>';
+    var meta = '注册于 ' + fmtTime(u.registeredAt || u.createdAt);
     if (u.lastLoginAt) meta += ' · 最近登录 ' + fmtTime(u.lastLoginAt);
     meta += ' · 文件 ' + u.fileCount + ' 个（' + fmtSize(u.fileBytes) + '）';
 
@@ -1115,6 +1123,7 @@
       badge +
       adminBadge +
       '</div>' +
+      identity +
       '<div class="user-openid" title="' +
       esc(u.openid) +
       '">OpenID: ' +

@@ -5,20 +5,26 @@
 -- 表：users 用户 / folders 个人文件夹 / files 文件元数据 / sessions 登录会话
 -- ============================================================
 
--- 用户表：status 取值 pending | approved | rejected | disabled
+-- 用户表：微信登录后首次进入需绑定姓名与手机号（real_name / phone 非空视为已绑定）
+-- status 取值 pending | approved | rejected | disabled
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   openid        TEXT    NOT NULL UNIQUE,
   unionid       TEXT    NOT NULL DEFAULT '',
   nickname      TEXT    NOT NULL DEFAULT '',
   avatar        TEXT    NOT NULL DEFAULT '',
+  real_name     TEXT    NOT NULL DEFAULT '', -- 注册时填写的姓名
+  phone         TEXT    NOT NULL DEFAULT '', -- 注册时填写的 11 位手机号（非空时全站唯一）
   status        TEXT    NOT NULL DEFAULT 'pending', -- pending | approved | rejected | disabled
   is_admin      INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT    NOT NULL,
   last_login_at TEXT,
+  registered_at TEXT,
   reviewed_at   TEXT,
   reviewed_by   INTEGER
 );
+-- 已绑定的手机号全站唯一；未注册用户 phone 为空字符串，不参与唯一约束
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone <> '';
 
 -- 文件夹表：每个用户自己的文件夹（单层），同一用户下名称唯一（忽略大小写）
 CREATE TABLE IF NOT EXISTS folders (

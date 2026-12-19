@@ -56,6 +56,31 @@ function normalizeFolderName(input) {
   return { name };
 }
 
+/** 校验并规范化用户姓名：中英文、空格与「·」，1-30 个字符 */
+function normalizeRealName(input) {
+  const raw = String(input == null ? '' : input)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[•・]/g, '·')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return { error: '请输入姓名' };
+  if (!/^[\u4e00-\u9fa5A-Za-z· .\-]+$/.test(raw)) {
+    return { error: '姓名只能包含中英文、空格和「·」' };
+  }
+  if (Array.from(raw).length > 30) return { error: '姓名不能超过 30 个字符' };
+  return { name: raw };
+}
+
+/** 校验中国大陆 11 位手机号；允许输入 +86 / 空格 / 短横线 */
+function normalizePhone(input) {
+  let phone = String(input == null ? '' : input).replace(/[\s-]/g, '');
+  if (phone.startsWith('+86')) phone = phone.slice(3);
+  else if (/^86\d{11}$/.test(phone)) phone = phone.slice(2);
+  if (!/^1[3-9]\d{9}$/.test(phone)) return { error: '请输入正确的 11 位手机号' };
+  return { phone };
+}
+
 /** 解析正整数 ID，非法时抛出 400 */
 function parsePositiveId(raw, label) {
   const id = Number(raw);
@@ -98,6 +123,8 @@ module.exports = {
   sanitizeFileName,
   sanitizeMime,
   normalizeFolderName,
+  normalizeRealName,
+  normalizePhone,
   parsePositiveId,
   contentDisposition,
   escapeLike,

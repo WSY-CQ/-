@@ -22,13 +22,22 @@ if (!arg || arg === '-h' || arg === '--help') {
 }
 
 if (arg === 'list') {
-  const users = db.adminListUsers('all', '');
+  // 命令行需要看到尚未绑定姓名/手机号的微信用户，方便按 openid 提前指定管理员
+  const users = db.db
+    .prepare(
+      `SELECT u.id, u.status, u.is_admin, u.nickname, u.openid, u.real_name, u.phone,
+              (SELECT COUNT(*) FROM files f WHERE f.user_id = u.id) AS file_count,
+              (SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.user_id = u.id) AS file_bytes
+       FROM users u ORDER BY u.id`
+    )
+    .all();
   console.log(`数据库：${config.dbFile}`);
-  console.log(`共 ${users.length} 个用户：`);
+  console.log(`共 ${users.length} 个微信用户（含未绑定）：`);
   for (const u of users) {
+    const bound = u.real_name && u.phone ? `${u.real_name} ${u.phone}` : '未绑定';
     console.log(
       `  #${String(u.id).padEnd(4)} ${String(u.status).padEnd(8)} ${u.is_admin ? '管理员  ' : '普通用户'}  ` +
-        `${u.nickname}  openid=${u.openid}  文件=${u.file_count}（${u.file_bytes} 字节）`
+        `${u.nickname}  openid=${u.openid}  绑定=${bound}  文件=${u.file_count}（${u.file_bytes} 字节）`
     );
   }
   process.exit(0);

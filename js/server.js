@@ -14,8 +14,8 @@ const { HttpError } = require('./util');
 const HTML_DIR = path.join(config.root, 'HTML');
 const CSS_DIR = path.join(config.root, 'css');
 const JS_DIR = path.join(config.root, 'js');
-// js/ 同时存放后端代码，只对外暴露这两个浏览器端脚本
-const PAGE_SCRIPTS = new Set(['app.js', 'login.js']);
+// js/ 同时存放后端代码，只对外暴露这些浏览器端脚本
+const PAGE_SCRIPTS = new Set(['app.js', 'login.js', 'register.js']);
 const app = express();
 
 app.disable('x-powered-by');
@@ -86,19 +86,29 @@ app.use('/auth', (req, res) => res.status(404).json({ error: '接口不存在' }
 
 // 页面路由
 app.get('/login', (req, res) => {
-  if (req.user) return res.redirect('/');
+  if (req.user) return res.redirect(req.user.real_name && req.user.phone ? '/' : '/register');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'login.html'));
 });
 
+// 注册绑定页：仅已通过微信登录但尚未填写姓名 / 手机号的用户可访问
+app.get('/register', (req, res) => {
+  if (!req.user) return res.redirect('/login');
+  if (req.user.real_name && req.user.phone) return res.redirect('/');
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(HTML_DIR, 'register.html'));
+});
+
 app.get('/', (req, res) => {
   if (!req.user) return res.redirect('/login');
+  if (!(req.user.real_name && req.user.phone)) return res.redirect('/register');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'index.html'));
 });
 
 app.get('/admin', (req, res) => {
   if (!req.user) return res.redirect('/login');
+  if (!(req.user.real_name && req.user.phone)) return res.redirect('/register');
   if (req.user.status !== 'approved' || req.user.is_admin !== 1) return res.redirect('/');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(HTML_DIR, 'index.html'));
@@ -150,13 +160,10 @@ if (require.main === module) {
     lines.push(`  监听地址：${config.host}:${config.port}`);
     lines.push(`  数据库：${config.dbFile}`);
     lines.push(`  上传目录：${config.uploadDir}`);
-    lines.push(
-      `  微信登录：${
-        config.wechatEnabled
-          ? `已配置（${config.wechatMode === 'mp' ? '公众号网页授权' : '网站应用扫码登录'}）`
-          : '未配置'
-      }`
-    );
+    const wechatModes = [];
+    if (config.qrEnabled) wechatModes.push('扫码登录');
+    if (config.mpEnabled) wechatModes.push('快捷登录（公众号授权）');
+    lines.push(`  微信登录：${wechatModes.length ? '已配置（' + wechatModes.join(' + ') + '）' : '未配置'}`);
     lines.push(
       `  开发调试登录：${config.devLogin ? '已开启' : '已关闭'}${
         config.devDefaultAdmin ? '（默认管理员账号：admin）' : ''
