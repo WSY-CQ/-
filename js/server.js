@@ -6,6 +6,7 @@ const config = require('./config');
 const db = require('./db');
 const auth = require('./auth');
 const filesRouter = require('./files');
+const foldersRouter = require('./folders');
 const adminRouter = require('./admin');
 const { HttpError } = require('./util');
 
@@ -77,6 +78,7 @@ app.get('/js/:file', (req, res, next) => {
 // 接口与登录路由
 app.use(auth.router);
 app.use(filesRouter);
+app.use(foldersRouter);
 app.use(adminRouter);
 
 app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));

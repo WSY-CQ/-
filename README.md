@@ -4,7 +4,9 @@
 
 - 登录方式：微信扫码登录（微信开放平台「网站应用」）或公众号网页授权；未配置微信参数时自动进入**开发调试登录**，本地开箱即用。
 - 审批流程：新用户首次登录为「待审批」，管理员在「用户审批」页通过 / 拒绝 / 停用 / 恢复；审批状态每次请求实时读取数据库，停用立即生效。
-- 文件隔离：列表、下载、删除的 SQL 全部带 `user_id = 当前登录用户` 条件；管理员也只能看到自己的文件，审批面板仅显示每个用户的文件数量与占用体积。
+- 文件隔离：列表、下载、删除、移动的 SQL 全部带 `user_id = 当前登录用户` 条件；管理员也只能看到自己的文件，审批面板仅显示每个用户的文件数量与占用体积。
+- 个人文件夹：每个用户可以新建 / 删除自己的文件夹（单层，同名忽略大小写不可重复），上传时可指定目标文件夹，也可随时把已有文件「移动」到某个文件夹或移回根目录；删除文件夹会连同其中文件一起删除（数据库记录 + 磁盘文件）。
+- 多类型文件：支持上传压缩包（zip / rar / 7z / tar / gz 等）、文档（doc / docx / xls / xlsx / ppt / pptx / pdf / txt / md 等）、图片（jpg / png / gif / webp / bmp / svg 等）、视频（mp4 / mov / mkv / avi / webm 等）以及任意其他类型的文件；前端按类型显示不同图标，默认单文件上限 200 MB（`MAX_FILE_SIZE_MB` 可调）。
 - 界面：原生 HTML / CSS / JS，桌面与移动端自适应，无任何外部 CDN 依赖。
 
 ## 界面预览
@@ -101,7 +103,7 @@ ADMIN_OPENIDS=
 | `BASE_URL` | `http://localhost:${PORT}` | 对外访问地址，用于拼接微信回调地址与判断是否启用 Secure Cookie |
 | `SITE_NAME` | `文件云盘` | 站点名称（登录页、顶栏、页面标题） |
 | `DATA_DIR` | `./data` | 数据目录（相对项目根目录），存放 `app.db` 与 `uploads/` |
-| `MAX_FILE_SIZE_MB` | `100` | 单个文件大小上限（MB） |
+| `MAX_FILE_SIZE_MB` | `200` | 单个文件大小上限（MB） |
 | `SESSION_DAYS` | `30` | 登录会话有效期（天） |
 | `TRUST_PROXY` | 按 `BASE_URL` 是否 https | 部署在 Nginx 等反向代理后设为 `1` |
 | `COOKIE_SECURE` | 按 `BASE_URL` 是否 https | 强制 Cookie 仅 HTTPS 传输 |
@@ -134,8 +136,10 @@ pending（待审批）──通过──▶ approved（已通过）◀──恢�
 
 - 所有文件操作都带当前登录用户条件：`WHERE id = ? AND user_id = ?`；访问他人的文件 ID 一律返回 404，不泄露文件是否存在。
 - 文件列表只返回 `files WHERE user_id = ?` 的数据。
+- 文件夹同样按用户隔离：列表、新建、删除都带 `user_id = ?`；往别人的文件夹上传、把文件移动进别人的文件夹、删除别人的文件夹一律返回 404。
+- 删除文件夹时在同一个事务里删除文件夹记录与其下全部文件记录，再清理磁盘上的物理文件；不影响根目录和其他文件夹。
 - 管理员在审批面板只能看到每个用户的文件数量和占用字节数，看不到文件名，也不能下载或删除其他用户的文件。
-- 物理存储同样按用户分目录：`data/uploads/<user_id>/<时间戳-UUID>`，上传文件名只作为元数据保存，不参与磁盘路径拼接。
+- 物理存储同样按用户分目录：`data/uploads/<user_id>/<时间戳-UUID>`，上传文件名只作为元数据保存，不参与磁盘路径拼接；文件夹只存在于数据库（不对应磁盘目录），文件在磁盘上仍按用户平铺存放。
 
 ## 数据存储
 
@@ -147,13 +151,17 @@ users (id, openid UNIQUE, unionid, nickname, avatar,
        status 'pending|approved|rejected|disabled', is_admin,
        created_at, last_login_at, reviewed_at, reviewed_by)
 
--- 文件表（original_name 为展示/下载名，stored_name 为磁盘文件名）
-files (id, user_id → users.id, original_name, stored_name, mime, size, sha256, created_at)
+-- 文件夹表（每个用户自己的单层文件夹；同一用户下名称唯一，忽略大小写）
+folders (id, user_id → users.id, name, created_at)
+
+-- 文件表（folder_id 为 NULL 表示在根目录；original_name 为展示/下载名，stored_name 为磁盘文件名）
+files (id, user_id → users.id, folder_id → folders.id NULL, original_name, stored_name, mime, size, sha256, created_at)
 
 -- 会话表（id 为会话 Token 的 SHA-256 摘要，不保存明文 Token）
 sessions (id PRIMARY KEY, user_id → users.id, created_at, expires_at, ip, user_agent)
 ```
 
+- 旧版本数据库（`files` 表没有 `folder_id` 列）启动时会自动执行 `ALTER TABLE files ADD COLUMN folder_id ...` 完成迁移，原有文件归入根目录，无需手工处理。
 - 物理文件位于 `data/uploads/<user_id>/`；上传过程先写入 `.part` 临时文件，成功后原子重命名，中断或超限自动清理。
 - 每个文件在上传时计算 SHA-256 存入数据库。
 - **备份**：停止服务后整体拷贝 `data/` 目录（数据库 + 上传文件）即可；`.gitignore` 已忽略 `data/` 和 `.env`，不会被提交进仓库。
@@ -168,16 +176,20 @@ sessions (id PRIMARY KEY, user_id → users.id, created_at, expires_at, ip, user
 | POST | `/auth/dev-login` | 调试模式 | 调试账号登录 `{ username }` |
 | POST | `/auth/logout` | 登录 | 退出登录（删除服务端会话） |
 | GET | `/api/me` | 登录 | 当前用户信息与配置；管理员额外返回 `pendingCount` |
-| GET | `/api/files` | 已审批 | 当前用户自己的文件列表、数量、总占用 |
-| POST | `/api/files` | 已审批 | 上传文件：请求体为原始字节，`X-File-Name`（`encodeURIComponent` 编码）、`X-File-Type` 请求头 |
+| GET | `/api/files` | 已审批 | 当前用户自己的文件列表、数量、总占用；每项带 `folderId`（null = 根目录）与 `folderName` |
+| POST | `/api/files` | 已审批 | 上传文件：请求体为原始字节，`X-File-Name`（`encodeURIComponent` 编码）、`X-File-Type` 请求头；可选 `X-Folder-Id` 指定目标文件夹（缺省为根目录） |
+| PATCH | `/api/files/:id` | 已审批（仅本人） | 移动文件 `{ folderId: 文件夹ID | null }`，`null` 表示移回根目录 |
 | GET | `/api/files/:id/download` | 已审批（仅本人） | 下载自己的文件，`Content-Disposition` 带 UTF-8 文件名 |
 | DELETE | `/api/files/:id` | 已审批（仅本人） | 删除自己的文件（数据库记录 + 磁盘文件） |
+| GET | `/api/folders` | 已审批 | 当前用户自己的文件夹列表（含每个文件夹的 `fileCount` 与 `fileBytes`） |
+| POST | `/api/folders` | 已审批 | 新建文件夹 `{ name }`；重名返回 409，名称非法返回 400，每人最多 100 个 |
+| DELETE | `/api/folders/:id` | 已审批（仅本人） | 删除自己的文件夹，同时删除其中全部文件（记录 + 磁盘），返回 `deletedFiles` |
 | GET | `/api/admin/overview` | 管理员 | 用户状态统计、文件总数与总占用 |
 | GET | `/api/admin/users?status=&q=` | 管理员 | 用户列表（含每人文件数与占用），`status` 为 `pending/approved/rejected/disabled/all` |
 | POST | `/api/admin/users/:id/status` | 管理员 | 审批 / 停用 / 恢复 `{ status: 'approved' | 'rejected' | 'disabled' | 'pending' }` |
 | GET | `/healthz` | 公开 | 健康检查 |
 
-所有写接口（POST / DELETE）必须携带请求头 `X-Requested-With: jobweb`，用于防止跨站请求伪造。
+所有写接口（POST / PATCH / DELETE）必须携带请求头 `X-Requested-With: jobweb`，用于防止跨站请求伪造。
 
 ## 安全设计
 
@@ -203,14 +215,15 @@ D:\jobweb
 │  ├─ config.js           .env 读取与配置聚合
 │  ├─ db.js               SQLite 初始化、执行 SQL/schema.sql 建表、数据访问
 │  ├─ auth.js             Cookie 会话、权限中间件、微信 OAuth、调试登录
-│  ├─ files.js            上传（流式限长 + sha256）、列表、下载、删除
+│  ├─ files.js            上传（流式限长 + sha256、指定文件夹）、列表、移动、下载、删除
+│  ├─ folders.js          文件夹列表、新建（重名校验）、删除（连带删除其中文件）
 │  ├─ admin.js            管理员统计、用户列表、审批 / 停用 / 恢复
-│  ├─ util.js             HttpError、异步包装、文件名清洗、Content-Disposition 等
+│  ├─ util.js             HttpError、异步包装、文件名 / 文件夹名清洗校验、Content-Disposition 等
 │  ├─ make-admin.js       命令行查看用户 / 设置管理员
 │  ├─ login.js            浏览器端：登录页脚本（下发路径 /js/login.js）
-│  └─ app.js              浏览器端：文件管理与审批面板脚本（下发路径 /js/app.js）
+│  └─ app.js              浏览器端：文件夹侧栏、上传 / 移动 / 删除、审批面板脚本（下发路径 /js/app.js）
 ├─ SQL/
-│  └─ schema.sql          建表脚本（users / files / sessions + 索引），启动时自动执行
+│  └─ schema.sql          建表脚本（users / folders / files / sessions + 索引），启动时自动执行
 ├─ test/e2e.mjs           端到端测试（开发调试模式 + 模拟微信 OAuth）
 ├─ docs/screenshots/      README 截图
 ├─ data/                  运行时自动生成：app.db 与 uploads/（已 .gitignore，不进仓库）
@@ -227,9 +240,9 @@ D:\jobweb
 npm test
 ```
 
-`test/e2e.mjs` 不依赖测试框架，会启动真实服务进程与临时数据目录，共 26 项检查，覆盖：
+`test/e2e.mjs` 不依赖测试框架，会启动真实服务进程与临时数据目录，共 30 项检查，覆盖：
 
-- **场景一：开发调试模式**（20 项）——未登录跳转、CSRF 头校验、新用户待审批且接口 403、管理员审批、中文 / 二进制文件上传下载、跨用户隔离（下载 / 删除他人文件返回 404，管理员同样看不到他人文件）、普通用户越权调用管理接口、空文件 / 缺文件名 / 超限 413、磁盘无残留 `.part`、路径穿越文件名清洗、删除同步清理磁盘、拒绝 / 停用 / 恢复、页面访问控制、退出登录后旧 Cookie 失效。
+- **场景一：开发调试模式**（24 项）——未登录跳转、CSRF 头校验、新用户待审批且接口 403、管理员审批、中文 / 二进制文件上传下载、跨用户隔离（下载 / 删除他人文件返回 404，管理员同样看不到他人文件）、普通用户越权调用管理接口、空文件 / 缺文件名 / 超限 413、磁盘无残留 `.part`、路径穿越文件名清洗、删除同步清理磁盘、拒绝 / 停用 / 恢复、页面访问控制、退出登录后旧 Cookie 失效；以及**文件夹与多类型上传**（创建 / 重名 409 / 非法名称 400 / 跨用户隔离、压缩包 / 文档 / 图片 / 视频上传到指定文件夹、移动到文件夹与移回根目录、越权 404、删除文件夹连带清理文件记录与磁盘文件且不影响其他文件夹与根目录）。
 - **场景二：模拟微信 OAuth**（6 项）——启动一个本地模拟微信服务器，验证授权跳转参数、state 缺失 / 不匹配 / 重放拦截、无效 code 报错回登录页、首次登录待审批与资料（头像升级 https）、`ADMIN_OPENIDS` 自动管理员、重复登录复用同一账号、文件隔离。
 
 ## 生产部署建议
@@ -243,7 +256,7 @@ npm test
      server_name files.example.com;
      # ssl_certificate / ssl_certificate_key ...
 
-     client_max_body_size 120m;   # ≥ MAX_FILE_SIZE_MB
+     client_max_body_size 260m;   # ≥ MAX_FILE_SIZE_MB（默认 200 MB，留出余量）
 
      location / {
        proxy_pass http://127.0.0.1:3000;
@@ -268,6 +281,8 @@ npm test
 | 登录后所有人都停在「账号审核中」 | 没有管理员。执行 `npm run make-admin -- list` 找到 openid，再 `npm run make-admin -- <openid>`；或把 openid 写入 `ADMIN_OPENIDS` |
 | 启动报 `Cannot find module 'node:sqlite'` | Node 版本低于 22.5，升级到 Node 22 LTS 及以上 |
 | 上传大文件失败 | 调大 `MAX_FILE_SIZE_MB`，反向代理同时调大 `client_max_body_size`，前端会先按配置拦截超限文件 |
+| 删除文件夹后里面的文件不见了 | 删除文件夹会同时删除其中全部文件（确认框会提示文件数量），删除后无法恢复 |
+| 文件夹名无法创建 | 同一用户下不能重名（忽略大小写），且不能包含 `\ / : * ? " < > \|` 等字符，最长 40 个字符 |
 | `npm run make-admin` / 数据库被占用（`SQLITE_BUSY`） | 极少发生（已设 WAL 与 5 秒忙等待），重试一次即可 |
 | 端口被占用 | 修改 `.env` 的 `PORT`，或结束占用 3000 端口的进程 |
 | 修改了 `.env` 不生效 | `.env` 只在启动时读取，重启服务即可；注意系统环境变量优先于 `.env` |

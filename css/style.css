@@ -755,6 +755,214 @@ code {
   box-shadow: 0 0 0 3px var(--primary-ring);
 }
 
+/* ============================== 文件夹侧栏 ============================== */
+.files-layout {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.folder-side {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  padding: 12px 8px 10px;
+  min-width: 0;
+}
+
+.folder-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 10px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.folder-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.folder-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.folder-item:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--primary-ring);
+}
+
+.folder-item.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.folder-ic {
+  display: inline-flex;
+  flex: none;
+  opacity: 0.9;
+}
+
+.folder-ic svg {
+  width: 16px;
+  height: 16px;
+}
+
+.folder-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-count {
+  flex: none;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.folder-item.active .folder-count {
+  background: #ffffff;
+  color: var(--primary);
+}
+
+.folder-del {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.folder-row:hover .folder-del,
+.folder-del:focus-visible {
+  opacity: 1;
+}
+
+.folder-del:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.folder-del svg {
+  width: 15px;
+  height: 15px;
+}
+
+.folder-sep {
+  padding: 10px 8px 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  letter-spacing: 0.3px;
+}
+
+.folder-empty {
+  padding: 4px 8px 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.files-main {
+  min-width: 0;
+}
+
+.current-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+  min-height: 24px;
+}
+
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.crumb-root {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.crumb-sep {
+  color: #cbd5e1;
+}
+
+.crumb-cur {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-target {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.upload-target strong {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
 /* ============================== 文件列表 ============================== */
 .file-table-wrap {
   background: var(--surface);
@@ -808,7 +1016,7 @@ code {
 }
 
 .file-table .col-act {
-  width: 150px;
+  width: 196px;
   text-align: right;
 }
 
@@ -901,7 +1109,7 @@ code {
 
 .row-actions {
   display: inline-flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   justify-content: flex-end;
 }
@@ -1353,6 +1561,23 @@ code {
   padding: 18px 24px 22px;
 }
 
+.dialog-input {
+  display: block;
+  width: 100%;
+  margin-top: 14px;
+}
+
+select.dialog-input {
+  appearance: auto;
+  cursor: pointer;
+}
+
+.form-error {
+  margin: 10px 0 0 !important;
+  color: var(--danger) !important;
+  font-size: 13px !important;
+}
+
 /* ============================== 响应式 ============================== */
 @media (max-width: 760px) {
   .topbar {
@@ -1372,7 +1597,54 @@ code {
     display: none;
   }
   .file-table .col-act {
-    width: 128px;
+    width: 152px;
+  }
+  .row-actions {
+    gap: 4px;
+  }
+  .row-actions .btn-sm {
+    padding: 0 8px;
+  }
+  .files-layout {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .folder-side {
+    padding: 10px 8px;
+  }
+  .folder-side-head {
+    padding-bottom: 8px;
+  }
+  .folder-list {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .folder-list::-webkit-scrollbar {
+    display: none;
+  }
+  .folder-list > li {
+    flex: none;
+  }
+  .folder-item {
+    height: 34px;
+    padding: 0 10px;
+  }
+  .folder-name {
+    max-width: 118px;
+  }
+  .folder-del {
+    opacity: 1;
+  }
+  .folder-sep {
+    display: none;
+  }
+  .folder-empty {
+    white-space: nowrap;
+    padding: 6px 4px;
   }
   .file-sub {
     display: block;

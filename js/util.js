@@ -42,6 +42,27 @@ function sanitizeFileName(input) {
   return name || '未命名文件';
 }
 
+/** 校验并规范化文件夹名称：去控制字符、合并空白；拒绝空名、纯点号与路径/系统特殊字符 */
+function normalizeFolderName(input) {
+  const name = String(input == null ? '' : input)
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!name) return { error: '文件夹名称不能为空' };
+  if (name === '.' || name === '..') return { error: '文件夹名称无效' };
+  if (/[\\/:*?"<>|]/.test(name)) return { error: '文件夹名称不能包含 \\ / : * ? " < > | 等字符' };
+  if (Array.from(name).length > 40) return { error: '文件夹名称不能超过 40 个字符' };
+  return { name };
+}
+
+/** 解析正整数 ID，非法时抛出 400 */
+function parsePositiveId(raw, label) {
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, `${label || '资源'} ID 无效`);
+  return id;
+}
+
 function sanitizeMime(input) {
   const mime = String(input || '')
     .toLowerCase()
@@ -76,6 +97,8 @@ module.exports = {
   sha256Hex,
   sanitizeFileName,
   sanitizeMime,
+  normalizeFolderName,
+  parsePositiveId,
   contentDisposition,
   escapeLike,
 };

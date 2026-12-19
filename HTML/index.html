@@ -59,6 +59,13 @@
             <p class="muted">仅你本人可见，其他用户（包括管理员）无法查看或下载你上传的文件。</p>
           </div>
           <div class="page-actions">
+            <button class="btn btn-soft" id="newFolderBtnTop" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                <path d="M12 11v6M9 14h6" />
+              </svg>
+              新建文件夹
+            </button>
             <button class="btn btn-primary" id="pickBtn" type="button">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 16V4m0 0-4 4m4-4 4 4" />
@@ -71,59 +78,76 @@
 
         <input type="file" id="fileInput" multiple hidden />
 
-        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="上传文件">
-          <span class="dropzone-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 16V4m0 0-4 4m4-4 4 4" />
-              <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-            </svg>
-          </span>
-          <div class="dropzone-text">
-            <strong>将文件拖到此处，或 <span class="link-btn">点击选择文件</span></strong>
-            <span>支持一次选择多个文件，单个文件不超过 <span id="maxSizeText">100 MB</span></span>
-          </div>
-        </div>
-
-        <div id="uploadPanel" class="upload-panel hidden">
-          <div class="upload-head">
-            <span>上传队列</span>
-            <span id="uploadSummary" class="muted"></span>
-          </div>
-          <ul id="uploadList" class="upload-list"></ul>
-        </div>
-
-        <div class="toolbar">
-          <div class="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-3.2-3.2" />
-            </svg>
-            <input id="searchInput" type="search" placeholder="搜索我的文件…" autocomplete="off" />
-          </div>
-          <div class="muted" id="fileSummary"></div>
-        </div>
-
-        <div class="file-table-wrap">
-          <table class="file-table" id="fileTable">
-            <thead>
-              <tr>
-                <th>文件名</th>
-                <th class="col-size">大小</th>
-                <th class="col-time">上传时间</th>
-                <th class="col-act">操作</th>
-              </tr>
-            </thead>
-            <tbody id="fileTbody"></tbody>
-          </table>
-          <div id="emptyState" class="empty hidden">
-            <div class="empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
-                <path d="M9 13.5h6" />
-              </svg>
+        <div class="files-layout">
+          <aside class="folder-side" aria-label="我的文件夹">
+            <div class="folder-side-head">
+              <span>文件夹</span>
+              <button class="btn btn-soft btn-sm" id="newFolderBtn" type="button">＋ 新建</button>
             </div>
-            <h3 id="emptyTitle">还没有文件</h3>
-            <p id="emptyDesc">把文件拖到上方区域，或点击「上传文件」开始上传。</p>
+            <ul class="folder-list" id="folderList"></ul>
+          </aside>
+
+          <div class="files-main">
+            <div class="current-bar">
+              <div class="crumb" id="folderCrumb"></div>
+              <div class="upload-target" id="uploadTarget"></div>
+            </div>
+
+            <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="上传文件">
+              <span class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4m0 0-4 4m4-4 4 4" />
+                  <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                </svg>
+              </span>
+              <div class="dropzone-text">
+                <strong>将文件拖到此处，或 <span class="link-btn">点击选择文件</span></strong>
+                <span>支持压缩包、文档、图片、视频等各类文件，单个不超过 <span id="maxSizeText">200 MB</span></span>
+              </div>
+            </div>
+
+            <div id="uploadPanel" class="upload-panel hidden">
+              <div class="upload-head">
+                <span>上传队列</span>
+                <span id="uploadSummary" class="muted"></span>
+              </div>
+              <ul id="uploadList" class="upload-list"></ul>
+            </div>
+
+            <div class="toolbar">
+              <div class="search">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.2-3.2" />
+                </svg>
+                <input id="searchInput" type="search" placeholder="搜索我的文件…" autocomplete="off" />
+              </div>
+              <div class="muted" id="fileSummary"></div>
+            </div>
+
+            <div class="file-table-wrap">
+              <table class="file-table" id="fileTable">
+                <thead>
+                  <tr>
+                    <th>文件名</th>
+                    <th class="col-size">大小</th>
+                    <th class="col-time">上传时间</th>
+                    <th class="col-act">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="fileTbody"></tbody>
+              </table>
+              <div id="emptyState" class="empty hidden">
+                <div class="empty-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                    <path d="M9 13.5h6" />
+                  </svg>
+                </div>
+                <h3 id="emptyTitle">还没有文件</h3>
+                <p id="emptyDesc">把文件拖到上方区域，或点击「上传文件」开始上传。</p>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -176,6 +200,39 @@
           <button class="btn btn-danger" id="confirmOk" value="ok" type="submit">确定</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="folderDialog" class="dialog">
+      <div class="dialog-body">
+        <h3>新建文件夹</h3>
+        <p>文件夹仅自己可见，可把相关文件上传或移动进去；删除文件夹会同时删除其中的全部文件。</p>
+        <input
+          class="input dialog-input"
+          id="folderNameInput"
+          type="text"
+          maxlength="40"
+          placeholder="例如：项目资料、合同扫描件"
+          autocomplete="off"
+        />
+        <p class="form-error hidden" id="folderError"></p>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="folderCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="folderOk" type="button">创建</button>
+      </div>
+    </dialog>
+
+    <dialog id="moveDialog" class="dialog">
+      <div class="dialog-body">
+        <h3>移动到文件夹</h3>
+        <p id="moveFileName"></p>
+        <select class="input dialog-input" id="moveSelect"></select>
+        <p class="form-error hidden" id="moveError"></p>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="moveCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="moveOk" type="button">移动</button>
+      </div>
     </dialog>
 
     <script src="/js/app.js"></script>

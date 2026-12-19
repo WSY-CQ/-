@@ -55,7 +55,7 @@ const devDefaultAdmin = devLogin && adminOpenids.length === 0;
 if (devDefaultAdmin) adminOpenids = ['dev:admin'];
 
 const dataDir = path.resolve(ROOT, process.env.DATA_DIR || 'data');
-const maxFileSizeMB = Math.max(1, Math.floor(Number(process.env.MAX_FILE_SIZE_MB) || 100));
+const maxFileSizeMB = Math.max(1, Math.floor(Number(process.env.MAX_FILE_SIZE_MB) || 200));
 
 const config = {
   root: ROOT,

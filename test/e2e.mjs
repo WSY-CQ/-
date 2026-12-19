@@ -140,13 +140,14 @@ function makeClient(base) {
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
         body: JSON.stringify({ username }),
       }),
-    upload: (name, content, type = 'application/octet-stream') =>
+    upload: (name, content, type = 'application/octet-stream', extraHeaders = {}) =>
       request('/api/files', {
         method: 'POST',
         headers: {
           'X-Requested-With': 'jobweb',
           'X-File-Name': encodeURIComponent(name),
           'X-File-Type': encodeURIComponent(type),
+          ...extraHeaders,
         },
         body: content,
       }),
@@ -531,6 +532,211 @@ await test('页面访问控制：待审批只看到门禁页，普通用户访�
 
   const anonLogin = await anon.get('/login');
   assert.equal(anonLogin.status, 200);
+});
+
+/* ------------------------------ 文件夹与多类型上传 ------------------------------ */
+
+console.log('\n场景一补充：文件夹创建 / 删除、文件归类移动、压缩包 / 文档 / 图片 / 视频上传');
+
+let aliceFolderId = 0;
+let aliceFolder2Id = 0;
+let bobFolderId = 0;
+let aliceFolderFiles = [];
+const aliceUploadDir = () => path.join(DATA1, 'uploads', String(aliceId));
+const bobUploadDir = () => path.join(DATA1, 'uploads', String(bobId));
+const countDisk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).length : 0);
+const postJson = (client, p, body) =>
+  client.request(p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
+    body: JSON.stringify(body),
+  });
+const patchJson = (client, p, body) =>
+  client.request(p, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'jobweb' },
+    body: JSON.stringify(body),
+  });
+const deleteReq = (client, p) => client.request(p, { method: 'DELETE', headers: { 'X-Requested-With': 'jobweb' } });
+
+await test('文件夹：创建成功、重名 / 非法名称校验、列表仅自己可见', async () => {
+  const r1 = await postJson(alice, '/api/folders', { name: '  项目资料  ' });
+  assert.equal(r1.status, 201);
+  const d1 = await r1.json();
+  assert.equal(d1.folder.name, '项目资料');
+  assert.equal(d1.folder.fileCount, 0);
+  aliceFolderId = d1.folder.id;
+
+  // 同名（含首尾空格、大小写不同）不能重复创建
+  assert.equal((await postJson(alice, '/api/folders', { name: '项目资料' })).status, 409);
+  assert.equal((await postJson(alice, '/api/folders', { name: ' 项目资料 ' })).status, 409);
+  assert.equal((await postJson(alice, '/api/folders', { name: 'Docs' })).status, 201);
+  assert.equal((await postJson(alice, '/api/folders', { name: 'docs' })).status, 409);
+
+  // 非法名称
+  for (const bad of ['', '   ', '.', '..', 'a/b', 'a\\b', 'a:b', 'a?b', 'x'.repeat(41)]) {
+    const res = await postJson(alice, '/api/folders', { name: bad });
+    assert.equal(res.status, 400, '应拒绝名称: ' + JSON.stringify(bad));
+  }
+  // 缺少请求头的写请求被 CSRF 拦截
+  const noCsrf = await alice.request('/api/folders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'csrf' }),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  // bob 看不到 alice 的文件夹，但能创建自己的
+  const bobList0 = await bob.json('/api/folders');
+  assert.equal(bobList0.data.count, 0);
+  const rb = await postJson(bob, '/api/folders', { name: 'bob的文件' });
+  assert.equal(rb.status, 201);
+  bobFolderId = (await rb.json()).folder.id;
+
+  const aliceList = await alice.json('/api/folders');
+  assert.equal(aliceList.data.count, 2);
+  assert.deepEqual(
+    aliceList.data.folders.map((f) => f.name),
+    ['项目资料', 'Docs']
+  );
+});
+
+await test('上传压缩包、文档、图片、视频到指定文件夹，根目录文件不受影响', async () => {
+  const uploads = [
+    { name: '资料包.zip', mime: 'application/zip', content: Buffer.from('PK\x03\x04fake-zip') },
+    {
+      name: '项目报告.docx',
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      content: Buffer.from('fake-docx-content'),
+    },
+    { name: '现场照片.png', mime: 'image/png', content: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]) },
+    { name: '演示视频.mp4', mime: 'video/mp4', content: Buffer.from('fake-mp4-data') },
+  ];
+  for (const u of uploads) {
+    const res = await alice.upload(u.name, u.content, u.mime, { 'X-Folder-Id': String(aliceFolderId) });
+    assert.equal(res.status, 201, '上传失败: ' + u.name);
+    const d = await res.json();
+    assert.equal(d.file.folderId, aliceFolderId);
+    assert.equal(d.file.folderName, '项目资料');
+    assert.equal(d.file.mime, u.mime);
+    aliceFolderFiles.push({ ...d.file, content: u.content });
+  }
+  // 下载视频校验内容完整
+  const dl = await alice.get(`/api/files/${aliceFolderFiles[3].id}/download`);
+  assert.equal(dl.status, 200);
+  assert.deepEqual(Buffer.from(await dl.arrayBuffer()), aliceFolderFiles[3].content);
+
+  // 不带 X-Folder-Id 上传到根目录
+  const rootUp = await alice.upload('根目录说明.txt', Buffer.from('root file'), 'text/plain');
+  assert.equal(rootUp.status, 201);
+  const rootFile = (await rootUp.json()).file;
+  assert.equal(rootFile.folderId, null);
+  assert.equal(rootFile.folderName, '');
+
+  // 文件夹统计更新
+  const folders = await alice.json('/api/folders');
+  const fo = folders.data.folders.find((f) => f.id === aliceFolderId);
+  assert.equal(fo.fileCount, 4);
+  assert.equal(
+    fo.fileBytes,
+    uploads.reduce((s, u) => s + u.content.length, 0)
+  );
+
+  // 全部文件列表带 folderId：4 个在文件夹内 + 3 个在根目录
+  const list = await alice.json('/api/files');
+  assert.equal(list.data.count, 7);
+  assert.equal(list.data.files.filter((f) => f.folderId === aliceFolderId).length, 4);
+  assert.equal(list.data.files.filter((f) => f.folderId == null).length, 3);
+
+  // 目标文件夹不存在 / 非法 / 属于他人时拒绝上传
+  const notExist = await alice.upload('x.txt', Buffer.from('x'), 'text/plain', { 'X-Folder-Id': '999999' });
+  assert.equal(notExist.status, 404);
+  const badId = await alice.upload('x.txt', Buffer.from('x'), 'text/plain', { 'X-Folder-Id': 'abc' });
+  assert.equal(badId.status, 400);
+  const other = await alice.upload('x.txt', Buffer.from('x'), 'text/plain', { 'X-Folder-Id': String(bobFolderId) });
+  assert.equal(other.status, 404);
+  assert.equal(countDisk(aliceUploadDir()), 7);
+});
+
+await test('文件移动：移入文件夹、移回根目录、越权与参数校验', async () => {
+  const patch = await patchJson(alice, `/api/files/${aliceFileA.id}`, { folderId: aliceFolderId });
+  assert.equal(patch.status, 200);
+  const moved = (await patch.json()).file;
+  assert.equal(moved.folderId, aliceFolderId);
+  assert.equal(moved.folderName, '项目资料');
+
+  // 移回根目录
+  const back = await patchJson(alice, `/api/files/${aliceFileA.id}`, { folderId: null });
+  assert.equal(back.status, 200);
+  assert.equal((await back.json()).file.folderId, null);
+
+  // 缺少 folderId / 非法 folderId / 不存在文件夹 / 他人文件夹
+  assert.equal((await patchJson(alice, `/api/files/${aliceFileA.id}`, {})).status, 400);
+  assert.equal((await patchJson(alice, `/api/files/${aliceFileA.id}`, { folderId: 'abc' })).status, 400);
+  assert.equal((await patchJson(alice, `/api/files/${aliceFileA.id}`, { folderId: 999999 })).status, 404);
+  assert.equal((await patchJson(alice, `/api/files/${aliceFileA.id}`, { folderId: bobFolderId })).status, 404);
+
+  // bob 不能移动 alice 的文件
+  const steal = await patchJson(bob, `/api/files/${aliceFileA.id}`, { folderId: bobFolderId });
+  assert.equal(steal.status, 404);
+  const still = await alice.json('/api/files');
+  assert.equal(still.data.files.find((f) => f.id === aliceFileA.id).folderId, null);
+
+  // bob 上传文件到自己的文件夹，并尝试把文件移入 alice 的文件夹（应 404）
+  const bobUp = await bob.upload('bob-doc.pdf', Buffer.from('%PDF-1.4 bob'), 'application/pdf', {
+    'X-Folder-Id': String(bobFolderId),
+  });
+  assert.equal(bobUp.status, 201);
+  const bobFolderFile = (await bobUp.json()).file;
+  assert.equal(bobFolderFile.folderId, bobFolderId);
+  const crossMove = await patchJson(bob, `/api/files/${bobFolderFile.id}`, { folderId: aliceFolderId });
+  assert.equal(crossMove.status, 404);
+
+  const bobFolders = await bob.json('/api/folders');
+  assert.equal(bobFolders.data.folders[0].fileCount, 1);
+});
+
+await test('删除文件夹：连同其中文件一并删除、磁盘同步清理、不影响其他文件夹与根目录', async () => {
+  // 另建文件夹并放 1 个文件
+  const r2 = await postJson(alice, '/api/folders', { name: '临时' });
+  assert.equal(r2.status, 201);
+  aliceFolder2Id = (await r2.json()).folder.id;
+  const tmpUp = await alice.upload('临时文件.txt', Buffer.from('tmp'), 'text/plain', {
+    'X-Folder-Id': String(aliceFolder2Id),
+  });
+  assert.equal(tmpUp.status, 201);
+  assert.equal(countDisk(aliceUploadDir()), 8);
+
+  // 越权删除、非法 ID、不存在
+  assert.equal((await deleteReq(bob, `/api/folders/${aliceFolderId}`)).status, 404);
+  assert.equal((await deleteReq(alice, '/api/folders/abc')).status, 400);
+  assert.equal((await deleteReq(alice, '/api/folders/999999')).status, 404);
+
+  // alice 删除「项目资料」（内含 4 个文件）
+  const del = await deleteReq(alice, `/api/folders/${aliceFolderId}`);
+  assert.equal(del.status, 200);
+  assert.equal((await del.json()).deletedFiles, 4);
+
+  const list = await alice.json('/api/files');
+  assert.equal(list.data.count, 4); // aliceFileA、aliceFileB、根目录说明.txt、临时文件.txt
+  assert.equal(list.data.files.some((f) => f.folderId === aliceFolderId), false);
+
+  const folders = await alice.json('/api/folders');
+  assert.equal(folders.data.folders.some((f) => f.id === aliceFolderId), false);
+  assert.equal(folders.data.folders.find((f) => f.id === aliceFolder2Id).fileCount, 1);
+
+  // 文件夹内文件已无法下载
+  const dl = await alice.get(`/api/files/${aliceFolderFiles[0].id}/download`);
+  assert.equal(dl.status, 404);
+
+  // 磁盘上仅剩 4 个物理文件，且无 .part 残留
+  assert.equal(countDisk(aliceUploadDir()), 4);
+  assert.equal(fs.readdirSync(aliceUploadDir()).some((n) => n.endsWith('.part')), false);
+
+  // 未受影响的根目录文件仍可下载
+  const rootDl = await alice.get(`/api/files/${aliceFileB.id}/download`);
+  assert.equal(rootDl.status, 200);
+  await rootDl.arrayBuffer();
 });
 
 await test('退出登录后会话立即失效', async () => {

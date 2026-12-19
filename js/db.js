@@ -17,6 +17,13 @@ db.exec('PRAGMA busy_timeout = 5000;');
 // 建表脚本统一放在 SQL/schema.sql，启动时自动执行（幂等）
 db.exec(fs.readFileSync(path.join(config.root, 'SQL', 'schema.sql'), 'utf8'));
 
+// 兼容旧库：早期的 files 表没有 folder_id 列，启动时自动补充（NULL = 根目录）
+const fileColumns = db.prepare('PRAGMA table_info(files)').all();
+if (!fileColumns.some((c) => c.name === 'folder_id')) {
+  db.exec('ALTER TABLE files ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE;');
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_files_folder ON files(user_id, folder_id);');
+
 const stmt = {
   userByOpenid: db.prepare('SELECT * FROM users WHERE openid = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
@@ -45,16 +52,38 @@ const stmt = {
   deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
   purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
 
+  /* ---------- 文件夹 ---------- */
+  insertFolder: db.prepare('INSERT INTO folders (user_id, name, created_at) VALUES (?, ?, ?)'),
+  folderByIdForUser: db.prepare('SELECT * FROM folders WHERE id = ? AND user_id = ?'),
+  foldersByUser: db.prepare(
+    `SELECT d.id, d.name, d.created_at,
+            (SELECT COUNT(*) FROM files f WHERE f.folder_id = d.id AND f.user_id = d.user_id) AS file_count,
+            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.folder_id = d.id AND f.user_id = d.user_id) AS file_bytes
+     FROM folders d WHERE d.user_id = ? ORDER BY d.id ASC`
+  ),
+  countFoldersByUser: db.prepare('SELECT COUNT(*) AS c FROM folders WHERE user_id = ?'),
+  deleteFolderForUser: db.prepare('DELETE FROM folders WHERE id = ? AND user_id = ?'),
+  filesInFolder: db.prepare('SELECT id, stored_name FROM files WHERE user_id = ? AND folder_id = ?'),
+  deleteFilesInFolder: db.prepare('DELETE FROM files WHERE user_id = ? AND folder_id = ?'),
+
+  /* ---------- 文件 ---------- */
   insertFile: db.prepare(
-    `INSERT INTO files (user_id, original_name, stored_name, mime, size, sha256, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO files (user_id, folder_id, original_name, stored_name, mime, size, sha256, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   ),
   fileById: db.prepare('SELECT * FROM files WHERE id = ?'),
   fileByIdForUser: db.prepare('SELECT * FROM files WHERE id = ? AND user_id = ?'),
-  filesByUser: db.prepare(
-    `SELECT id, original_name, mime, size, sha256, created_at
-     FROM files WHERE user_id = ? ORDER BY id DESC`
+  fileDetailForUser: db.prepare(
+    `SELECT f.*, d.name AS folder_name
+     FROM files f LEFT JOIN folders d ON d.id = f.folder_id AND d.user_id = f.user_id
+     WHERE f.id = ? AND f.user_id = ?`
   ),
+  filesByUser: db.prepare(
+    `SELECT f.id, f.original_name, f.mime, f.size, f.sha256, f.created_at, f.folder_id, d.name AS folder_name
+     FROM files f LEFT JOIN folders d ON d.id = f.folder_id AND d.user_id = f.user_id
+     WHERE f.user_id = ? ORDER BY f.id DESC`
+  ),
+  moveFileForUser: db.prepare('UPDATE files SET folder_id = ? WHERE id = ? AND user_id = ?'),
   deleteFileForUser: db.prepare('DELETE FROM files WHERE id = ? AND user_id = ?'),
 
   countByStatus: db.prepare('SELECT COUNT(*) AS c FROM users WHERE status = ?'),
@@ -182,11 +211,64 @@ function purgeExpiredSessions() {
   stmt.purgeSessions.run(nowIso());
 }
 
+/* ------------------------------- 文件夹 ------------------------------- */
+
+function listFolders(userId) {
+  return stmt.foldersByUser.all(userId);
+}
+
+function getFolderForUser(id, userId) {
+  return stmt.folderByIdForUser.get(id, userId);
+}
+
+function countFolders(userId) {
+  const row = stmt.countFoldersByUser.get(userId);
+  return row ? Number(row.c) : 0;
+}
+
+/** 新建文件夹；同名（忽略大小写）时返回 null，由调用方提示 409 */
+function insertFolder(userId, name, createdAt) {
+  try {
+    const info = stmt.insertFolder.run(userId, name, createdAt);
+    return stmt.folderByIdForUser.get(Number(info.lastInsertRowid), userId);
+  } catch (err) {
+    if (/UNIQUE constraint failed/i.test(String(err && err.message))) return null;
+    throw err;
+  }
+}
+
+/**
+ * 删除文件夹及其中的全部文件记录（事务内完成），返回被删文件的 stored_name 列表，
+ * 供调用方清理磁盘上的物理文件。
+ */
+function deleteFolderWithFiles(userId, folderId) {
+  const rows = stmt.filesInFolder.all(userId, folderId);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    stmt.deleteFilesInFolder.run(userId, folderId);
+    const info = stmt.deleteFolderForUser.run(folderId, userId);
+    db.exec('COMMIT');
+    return { deleted: info.changes > 0, files: rows };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 /* ------------------------------- 文件 ------------------------------- */
 
-function insertFile(userId, originalName, storedName, mime, size, sha256, createdAt) {
-  const info = stmt.insertFile.run(userId, originalName, storedName, mime, size, sha256, createdAt);
-  return stmt.fileById.get(Number(info.lastInsertRowid));
+function insertFile(userId, folderId, originalName, storedName, mime, size, sha256, createdAt) {
+  const info = stmt.insertFile.run(
+    userId,
+    folderId == null ? null : folderId,
+    originalName,
+    storedName,
+    mime,
+    size,
+    sha256,
+    createdAt
+  );
+  return stmt.fileDetailForUser.get(Number(info.lastInsertRowid), userId);
 }
 
 function listFiles(userId) {
@@ -195,6 +277,12 @@ function listFiles(userId) {
 
 function getFileForUser(id, userId) {
   return stmt.fileByIdForUser.get(id, userId);
+}
+
+/** 把文件移动到指定文件夹（folderId 为 null 表示移回根目录），返回更新后的文件 */
+function moveFileForUser(id, userId, folderId) {
+  const info = stmt.moveFileForUser.run(folderId == null ? null : folderId, id, userId);
+  return info.changes > 0 ? stmt.fileDetailForUser.get(id, userId) : null;
 }
 
 function deleteFileForUser(id, userId) {
@@ -215,9 +303,15 @@ module.exports = {
   getSessionUser,
   deleteSession,
   purgeExpiredSessions,
+  listFolders,
+  getFolderForUser,
+  countFolders,
+  insertFolder,
+  deleteFolderWithFiles,
   insertFile,
   listFiles,
   getFileForUser,
+  moveFileForUser,
   deleteFileForUser,
   deleteUserSessions: (userId) => stmt.deleteUserSessions.run(userId),
 };

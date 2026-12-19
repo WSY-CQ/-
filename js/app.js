@@ -10,8 +10,11 @@
     me: null,
     cfg: {},
     files: [],
+    folders: [],
+    currentFolder: 'all', // 'all' 全部文件 | 'root' 根目录 | 数字 = 某个文件夹 ID
     filesLoaded: false,
     uploads: [],
+    movingFileId: null,
     admin: { status: 'pending', q: '', users: [], overview: null },
   };
 
@@ -39,6 +42,14 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>',
     ban:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/></svg>',
+    folder:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>',
+    grid:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></svg>',
+    root:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5V7a2 2 0 0 1 2-2h3.6l1.8 1.8H18a2 2 0 0 1 2 2v4.7"/><path d="M3 13.5h5l1.4 2.2h5.2L16 13.5h5v4.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    trash:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2"/><path d="M6.5 7l.8 11.2a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7"/><path d="M10 11v5.5M14 11v5.5"/></svg>',
   };
 
   var FILE_ICONS = {
@@ -275,7 +286,7 @@
     var isAdmin = u.isAdmin && u.status === 'approved';
     $('navAdmin').classList.toggle('hidden', !isAdmin);
     setPendingBadge(u.pendingCount || 0);
-    $('maxSizeText').textContent = (cfg.maxFileSizeMB || 100) + ' MB';
+    $('maxSizeText').textContent = (cfg.maxFileSizeMB || 200) + ' MB';
   }
 
   function showView(name) {
@@ -370,11 +381,17 @@
       $('emptyState').classList.add('hidden');
       $('fileTable').classList.remove('hidden');
       $('fileTbody').innerHTML = '<tr><td class="loading-cell" colspan="4">正在加载文件列表…</td></tr>';
+      $('folderList').innerHTML = '<li class="folder-empty">正在加载…</li>';
     }
-    api('/api/files')
-      .then(function (data) {
-        state.files = data.files || [];
+    Promise.all([api('/api/files'), api('/api/folders')])
+      .then(function (results) {
+        state.files = results[0].files || [];
+        state.folders = results[1].folders || [];
         state.filesLoaded = true;
+        if (typeof state.currentFolder === 'number' && !findFolder(state.currentFolder)) {
+          state.currentFolder = 'all';
+        }
+        renderFolders();
         renderFiles();
       })
       .catch(function (e) {
@@ -387,9 +404,124 @@
       });
   }
 
+  function findFolder(id) {
+    for (var i = 0; i < state.folders.length; i++) {
+      if (state.folders[i].id === id) return state.folders[i];
+    }
+    return null;
+  }
+
+  function folderLabelOfFile(f) {
+    if (f.folderId != null) {
+      var fo = findFolder(f.folderId);
+      return fo ? fo.name : f.folderName || '文件夹';
+    }
+    return '根目录';
+  }
+
+  function renderFolders() {
+    var countIn = function (id) {
+      var n = 0;
+      state.files.forEach(function (f) {
+        if (f.folderId === id) n++;
+      });
+      return n;
+    };
+    var rootCount = state.files.filter(function (f) {
+      return f.folderId == null;
+    }).length;
+    var item = function (key, icon, label, count) {
+      var active = state.currentFolder === key ? ' active' : '';
+      return (
+        '<li><button class="folder-item' +
+        active +
+        '" type="button" data-folder="' +
+        key +
+        '"><span class="folder-ic" aria-hidden="true">' +
+        icon +
+        '</span><span class="folder-name">' +
+        esc(label) +
+        '</span><span class="folder-count">' +
+        count +
+        '</span></button></li>'
+      );
+    };
+    var html = '';
+    html += item('all', ICON.grid, '全部文件', state.files.length);
+    html += item('root', ICON.root, '根目录', rootCount);
+    html += '<li class="folder-sep">我的文件夹</li>';
+    if (!state.folders.length) {
+      html += '<li class="folder-empty">还没有文件夹，点击「新建」创建，例如「项目资料」「合同扫描件」。</li>';
+    } else {
+      state.folders.forEach(function (fo) {
+        var active = state.currentFolder === fo.id ? ' active' : '';
+        html +=
+          '<li class="folder-row">' +
+          '<button class="folder-item' +
+          active +
+          '" type="button" data-folder="' +
+          fo.id +
+          '" title="' +
+          esc(fo.name) +
+          '"><span class="folder-ic" aria-hidden="true">' +
+          ICON.folder +
+          '</span><span class="folder-name">' +
+          esc(fo.name) +
+          '</span><span class="folder-count">' +
+          countIn(fo.id) +
+          '</span></button>' +
+          '<button class="folder-del" type="button" data-del-folder="' +
+          fo.id +
+          '" title="删除文件夹" aria-label="删除文件夹 ' +
+          esc(fo.name) +
+          '">' +
+          ICON.trash +
+          '</button></li>';
+      });
+    }
+    $('folderList').innerHTML = html;
+  }
+
+  function scopedFiles() {
+    var scope = state.currentFolder;
+    if (scope === 'all') return state.files;
+    if (scope === 'root') {
+      return state.files.filter(function (f) {
+        return f.folderId == null;
+      });
+    }
+    return state.files.filter(function (f) {
+      return f.folderId === scope;
+    });
+  }
+
+  /** 当前上传目标文件夹：进入某个文件夹时为该文件夹，其余情况为根目录 */
+  function uploadTargetFolderId() {
+    return typeof state.currentFolder === 'number' ? state.currentFolder : null;
+  }
+
+  function updateFolderBar() {
+    var cur = typeof state.currentFolder === 'number' ? findFolder(state.currentFolder) : null;
+    var crumb;
+    if (cur) {
+      crumb =
+        '<span class="crumb-root">我的文件</span><span class="crumb-sep">/</span><span class="crumb-cur" title="' +
+        esc(cur.name) +
+        '">' +
+        esc(cur.name) +
+        '</span>';
+    } else {
+      crumb = '<span class="crumb-cur">' + (state.currentFolder === 'root' ? '根目录' : '全部文件') + '</span>';
+    }
+    $('folderCrumb').innerHTML = crumb;
+    $('uploadTarget').innerHTML = cur
+      ? '上传到：<strong>' + esc(cur.name) + '</strong>'
+      : '上传到：<strong>根目录</strong>';
+  }
+
   function renderFiles() {
+    var all = scopedFiles();
     var q = $('searchInput').value.trim().toLowerCase();
-    var all = state.files;
     var list = q
       ? all.filter(function (f) {
           return f.name.toLowerCase().indexOf(q) >= 0;
@@ -398,6 +530,7 @@
     var totalBytes = all.reduce(function (s, f) {
       return s + (Number(f.size) || 0);
     }, 0);
+    updateFolderBar();
     $('fileSummary').textContent = q
       ? '找到 ' + list.length + ' 个文件（共 ' + all.length + ' 个）'
       : '共 ' + all.length + ' 个文件 · 占用 ' + fmtSize(totalBytes);
@@ -409,15 +542,30 @@
       $('fileTbody').innerHTML = list.map(fileRowHtml).join('');
     } else {
       $('fileTbody').innerHTML = '';
-      $('emptyTitle').textContent = q ? '没有匹配的文件' : '还没有文件';
-      $('emptyDesc').textContent = q
-        ? '没有名称包含「' + q + '」的文件，换个关键词试试。'
-        : '把文件拖到上方区域，或点击「上传文件」开始上传。';
+      var cur = typeof state.currentFolder === 'number' ? findFolder(state.currentFolder) : null;
+      if (q) {
+        $('emptyTitle').textContent = '没有匹配的文件';
+        $('emptyDesc').textContent = '没有名称包含「' + q + '」的文件，换个关键词试试。';
+      } else if (cur) {
+        $('emptyTitle').textContent = '这个文件夹还是空的';
+        $('emptyDesc').textContent = '把文件拖到上方区域，或点击「上传文件」，文件会存入「' + cur.name + '」。';
+      } else if (state.currentFolder === 'root') {
+        $('emptyTitle').textContent = '根目录还没有文件';
+        $('emptyDesc').textContent = '把文件拖到上方区域，或点击「上传文件」开始上传；也可以移动到左侧的文件夹里。';
+      } else {
+        $('emptyTitle').textContent = '还没有文件';
+        $('emptyDesc').textContent = '把文件拖到上方区域，或点击「上传文件」开始上传。';
+      }
     }
   }
 
   function fileRowHtml(f) {
     var cat = fileCategory(f.name, f.mime);
+    var sub = fmtSize(f.size) + ' · ' + fmtTime(f.createdAt);
+    if (state.currentFolder === 'all') sub += ' · ' + esc(folderLabelOfFile(f));
+    var moveBtn = state.folders.length
+      ? '<button class="btn btn-ghost btn-sm" type="button" data-move="' + Number(f.id) + '">移动</button>'
+      : '';
     return (
       '<tr data-id="' +
       f.id +
@@ -433,9 +581,7 @@
       '">' +
       esc(f.name) +
       '</span><span class="file-sub">' +
-      fmtSize(f.size) +
-      ' · ' +
-      fmtTime(f.createdAt) +
+      sub +
       '</span></div>' +
       '</div></td>' +
       '<td class="col-size">' +
@@ -448,11 +594,154 @@
       '<a class="btn btn-soft btn-sm" href="/api/files/' +
       Number(f.id) +
       '/download">下载</a>' +
+      moveBtn +
       '<button class="btn btn-danger-ghost btn-sm" type="button" data-del="' +
       Number(f.id) +
       '">删除</button>' +
       '</div></td></tr>'
     );
+  }
+
+  /* ------------------------------ 文件夹操作 ------------------------------ */
+  var folderCreating = false;
+
+  function showDialogError(id, msg) {
+    var el = $(id);
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+  }
+
+  function openFolderDialog() {
+    $('folderNameInput').value = '';
+    showDialogError('folderError', '');
+    $('folderOk').disabled = false;
+    $('folderDialog').showModal();
+    setTimeout(function () {
+      $('folderNameInput').focus();
+    }, 30);
+  }
+
+  function closeFolderDialog() {
+    var dlg = $('folderDialog');
+    if (dlg.open) dlg.close();
+  }
+
+  function submitCreateFolder() {
+    if (folderCreating) return;
+    var input = $('folderNameInput');
+    var name = input.value.trim();
+    if (!name) {
+      showDialogError('folderError', '请输入文件夹名称');
+      input.focus();
+      return;
+    }
+    folderCreating = true;
+    $('folderOk').disabled = true;
+    showDialogError('folderError', '');
+    api('/api/folders', { method: 'POST', body: { name: name } })
+      .then(function (data) {
+        state.folders.push(data.folder);
+        state.currentFolder = data.folder.id;
+        closeFolderDialog();
+        renderFolders();
+        renderFiles();
+        toast('文件夹「' + data.folder.name + '」已创建', 'success');
+      })
+      .catch(function (e) {
+        if (e.status === 401) return;
+        showDialogError('folderError', e.message || '创建失败');
+      })
+      .then(function () {
+        folderCreating = false;
+        $('folderOk').disabled = false;
+      });
+  }
+
+  function handleDeleteFolder(id) {
+    var fo = findFolder(id);
+    if (!fo) return;
+    var inside = state.files.filter(function (f) {
+      return f.folderId === id;
+    }).length;
+    confirmDialog({
+      title: '删除文件夹',
+      text: inside
+        ? '文件夹「' + fo.name + '」内有 ' + inside + ' 个文件，删除文件夹会同时删除这些文件且无法恢复。确定删除吗？'
+        : '确定删除空文件夹「' + fo.name + '」吗？',
+      okText: '删除',
+    }).then(function (ok) {
+      if (!ok) return;
+      api('/api/folders/' + id, { method: 'DELETE' })
+        .then(function (data) {
+          state.folders = state.folders.filter(function (x) {
+            return x.id !== id;
+          });
+          state.files = state.files.filter(function (f) {
+            return f.folderId !== id;
+          });
+          if (state.currentFolder === id) state.currentFolder = 'all';
+          renderFolders();
+          renderFiles();
+          var n = data && data.deletedFiles ? data.deletedFiles : 0;
+          toast(n ? '文件夹已删除（同时删除 ' + n + ' 个文件）' : '文件夹已删除', 'success');
+        })
+        .catch(function (e) {
+          toast(e.message || '删除文件夹失败', 'error');
+        });
+    });
+  }
+
+  function openMoveDialog(fileId) {
+    var f = findFile(fileId);
+    if (!f) return;
+    state.movingFileId = fileId;
+    $('moveFileName').textContent = '将「' + f.name + '」移动到：';
+    var opts = '<option value="root">根目录（不放入文件夹）</option>';
+    state.folders.forEach(function (fo) {
+      opts += '<option value="' + fo.id + '">' + esc(fo.name) + '</option>';
+    });
+    $('moveSelect').innerHTML = opts;
+    $('moveSelect').value = f.folderId == null ? 'root' : String(f.folderId);
+    showDialogError('moveError', '');
+    $('moveOk').disabled = false;
+    $('moveDialog').showModal();
+  }
+
+  function closeMoveDialog() {
+    var dlg = $('moveDialog');
+    if (dlg.open) dlg.close();
+    state.movingFileId = null;
+  }
+
+  function submitMove() {
+    var id = state.movingFileId;
+    if (!id) return;
+    var f = findFile(id);
+    if (!f) return closeMoveDialog();
+    var val = $('moveSelect').value;
+    var folderId = val === 'root' ? null : Number(val);
+    if (f.folderId === folderId || (f.folderId == null && folderId === null)) {
+      closeMoveDialog();
+      return;
+    }
+    $('moveOk').disabled = true;
+    showDialogError('moveError', '');
+    api('/api/files/' + id, { method: 'PATCH', body: { folderId: folderId } })
+      .then(function (data) {
+        for (var i = 0; i < state.files.length; i++) {
+          if (state.files[i].id === id && data.file) state.files[i] = data.file;
+        }
+        var target = folderId == null ? '根目录' : '「' + ((findFolder(folderId) || {}).name || '文件夹') + '」';
+        closeMoveDialog();
+        renderFolders();
+        renderFiles();
+        toast('已移动到' + target, 'success');
+      })
+      .catch(function (e) {
+        if (e.status === 401) return;
+        showDialogError('moveError', e.message || '移动失败');
+        $('moveOk').disabled = false;
+      });
   }
 
   function findFile(id) {
@@ -476,6 +765,7 @@
           state.files = state.files.filter(function (x) {
             return x.id !== id;
           });
+          renderFolders();
           renderFiles();
           toast('文件已删除', 'success');
         })
@@ -493,6 +783,7 @@
   function enqueueFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
     if (!files.length) return;
+    var targetFolder = uploadTargetFolderId();
     var added = 0;
     files.forEach(function (file) {
       if (!file.size) {
@@ -508,6 +799,7 @@
         file: file,
         name: file.name,
         size: file.size,
+        folderId: targetFolder,
         progress: 0,
         status: 'queued',
         error: '',
@@ -542,6 +834,7 @@
     xhr.setRequestHeader('X-Requested-With', 'jobweb');
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(item.name));
     xhr.setRequestHeader('X-File-Type', encodeURIComponent(item.file.type || 'application/octet-stream'));
+    if (item.folderId != null) xhr.setRequestHeader('X-Folder-Id', String(item.folderId));
     xhr.upload.onprogress = function (e) {
       if (e.lengthComputable && item.status === 'uploading') {
         item.progress = Math.min(99, Math.round((e.loaded / e.total) * 100));
@@ -559,6 +852,7 @@
         item.status = 'done';
         item.progress = 100;
         state.files.unshift(data.file);
+        renderFolders();
         renderFiles();
         toast('「' + item.name + '」上传完成', 'success');
       } else if (xhr.status === 401) {
@@ -912,6 +1206,41 @@
       refreshMe(true);
     });
 
+    // 文件夹：新建 / 选择 / 删除
+    $('newFolderBtn').addEventListener('click', openFolderDialog);
+    $('newFolderBtnTop').addEventListener('click', openFolderDialog);
+    $('folderCancel').addEventListener('click', closeFolderDialog);
+    $('folderOk').addEventListener('click', submitCreateFolder);
+    $('folderNameInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitCreateFolder();
+      }
+    });
+    $('folderNameInput').addEventListener('input', function () {
+      showDialogError('folderError', '');
+    });
+    $('folderList').addEventListener('click', function (e) {
+      var del = e.target.closest('[data-del-folder]');
+      if (del) {
+        e.stopPropagation();
+        handleDeleteFolder(Number(del.dataset.delFolder));
+        return;
+      }
+      var btn = e.target.closest('[data-folder]');
+      if (!btn) return;
+      var key = btn.dataset.folder;
+      var next = key === 'all' || key === 'root' ? key : Number(key);
+      if (state.currentFolder === next) return;
+      state.currentFolder = next;
+      renderFolders();
+      renderFiles();
+    });
+
+    // 移动文件到文件夹
+    $('moveCancel').addEventListener('click', closeMoveDialog);
+    $('moveOk').addEventListener('click', submitMove);
+
     // 选择 / 上传
     $('pickBtn').addEventListener('click', function () {
       $('fileInput').click();
@@ -989,9 +1318,13 @@
 
     // 文件列表操作
     $('fileTbody').addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-del]');
-      if (!btn) return;
-      handleDelete(Number(btn.dataset.del));
+      var del = e.target.closest('[data-del]');
+      if (del) {
+        handleDelete(Number(del.dataset.del));
+        return;
+      }
+      var mv = e.target.closest('[data-move]');
+      if (mv) openMoveDialog(Number(mv.dataset.move));
     });
     $('searchInput').addEventListener('input', renderFiles);
 

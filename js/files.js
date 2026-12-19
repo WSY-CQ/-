@@ -14,6 +14,7 @@ const {
   nowIso,
   sanitizeFileName,
   sanitizeMime,
+  parsePositiveId,
   contentDisposition,
 } = require('./util');
 
@@ -74,14 +75,18 @@ function toFileJson(row) {
     mime: row.mime,
     sha256: row.sha256,
     createdAt: row.created_at,
+    folderId: row.folder_id == null ? null : Number(row.folder_id),
+    folderName: row.folder_name || '',
     downloadUrl: `/api/files/${row.id}/download`,
   };
 }
 
 function parseId(raw) {
-  const id = Number(raw);
-  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, '文件 ID 无效');
-  return id;
+  return parsePositiveId(raw, '文件');
+}
+
+function parseFolderId(raw) {
+  return parsePositiveId(raw, '文件夹');
 }
 
 const router = express.Router();
@@ -97,7 +102,8 @@ router.get(
   })
 );
 
-// 上传：请求体为文件原始字节，文件名放在 X-File-Name（encodeURIComponent 编码）中
+// 上传：请求体为文件原始字节，文件名放在 X-File-Name（encodeURIComponent 编码）中；
+// 目标文件夹放在 X-Folder-Id 中（可选，缺省或不传 = 根目录）
 router.post(
   '/api/files',
   requireApproved,
@@ -112,6 +118,14 @@ router.post(
       throw new HttpError(400, '文件名编码无效');
     }
     const originalName = sanitizeFileName(decodedName);
+
+    // 目标文件夹：必须属于当前用户
+    let folderId = null;
+    const rawFolder = req.get('x-folder-id');
+    if (rawFolder !== undefined && String(rawFolder).trim() !== '') {
+      folderId = parseFolderId(rawFolder);
+      if (!db.getFolderForUser(folderId, userId)) throw new HttpError(404, '目标文件夹不存在');
+    }
 
     const declared = Number(req.get('content-length'));
     if (Number.isFinite(declared) && declared > config.maxFileSize) {
@@ -147,9 +161,16 @@ router.post(
       throw new HttpError(400, '不能上传空文件');
     }
 
+    // 上传过程中目标文件夹可能已被删除，落库前再确认一次
+    if (folderId !== null && !db.getFolderForUser(folderId, userId)) {
+      await fsp.rm(tmpPath, { force: true }).catch(() => {});
+      throw new HttpError(400, '目标文件夹已被删除，请重新选择后上传');
+    }
+
     await fsp.rename(tmpPath, finalPath);
     const row = db.insertFile(
       userId,
+      folderId,
       originalName,
       storedName,
       mime,
@@ -158,6 +179,30 @@ router.post(
       nowIso()
     );
     res.status(201).json({ file: toFileJson(row) });
+  })
+);
+
+// 移动文件到指定文件夹：{ folderId: 文件夹ID | null }，null 表示移回根目录
+router.patch(
+  '/api/files/:id',
+  requireApproved,
+  wrap(async (req, res) => {
+    const id = parseId(req.params.id);
+    const row = db.getFileForUser(id, req.user.id);
+    if (!row) throw new HttpError(404, '文件不存在');
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (!Object.prototype.hasOwnProperty.call(body, 'folderId')) {
+      throw new HttpError(400, '缺少 folderId');
+    }
+    let folderId = null;
+    if (body.folderId !== null && body.folderId !== '') {
+      folderId = parseFolderId(body.folderId);
+      if (!db.getFolderForUser(folderId, req.user.id)) throw new HttpError(404, '目标文件夹不存在');
+    }
+    const updated = db.moveFileForUser(id, req.user.id, folderId);
+    if (!updated) throw new HttpError(404, '文件不存在');
+    res.json({ file: toFileJson(updated) });
   })
 );
 
